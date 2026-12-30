@@ -1,14 +1,17 @@
 # gx100-flash
 
-Custom firmware for the **Ricoh Caplio GX100** (firmware 1.51). Version 2.0 adds:
+Custom firmware for the **Ricoh Caplio GX100** (firmware 1.51).
+
+Version 2.0 expands Ricoh's own **IMG SET** with film looks, and adds the settings below.
 
 - **Ten film looks in IMG SET:** Velvia 50, Provia 100F, Ektar 100, Portra 400, Gold 200, Tri-X 400, HP5 Plus,
-  Hi-Contrast, Positive, Negative. Pick them from the shooting menu, the ADJ lever or the Fn button, like Ricoh's own.
+  Hi-Contrast, Positive, Negative. They sit after Ricoh's own entries, so you pick them the same way: shooting menu,
+  ADJ lever or Fn button.
 - **Five snap distances in FOCUS:** 1 m, 1.5 m, 2 m, 2.5 m, 5 m, plus infinity, MULTI, SPOT and MF.
 - **MIN. SHUTTER:** slowest shutter before Auto ISO rises (Auto, 1/30, 1/60, 1/125, 1/250), at the bottom of the
-  shooting menu.
+  shooting menu. Where needed, RESTORE DEFAULTS appears just above it.
 
-SETUP is Ricoh's own again. New labels are in English in every menu language.
+SETUP is Ricoh's own again.
 
 **What has run on a camera:** the version just before this one ran on one real GX100, with the looks and the snap
 distances working. It had one fault: pressing Right on the last menu row ran RESTORE DEFAULTS. This build fixes that
@@ -17,14 +20,7 @@ and **has been tested in the emulator only, not yet on a camera.**
 
 ![](gx100/mockups/menu_walkthrough.gif)
 
-*English and Japanese menus, same key presses: pick a film look, a snap distance, then a minimum shutter speed. Painted by
-the camera's own code in an emulator.*
-
-![](gx100/mockups/menu_languages.png)
-
-*The bottom of one shooting menu in the nine camera languages, painted by the camera's own code in an emulator.* In
-that mode Ricoh's menu had no RESTORE DEFAULTS line. It has one now, so that MIN. SHUTTER sits below the row the
-camera treats as restore.
+*Pick a film look, a snap distance, then a minimum shutter speed. Painted by the camera's own code in an emulator.*
 
 ## The looks
 
