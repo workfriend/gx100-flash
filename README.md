@@ -2,16 +2,23 @@
 
 Custom firmware for the **Ricoh Caplio GX100** (firmware 1.51).
 
-Version 2.0 expands Ricoh's own **IMG SET** with film looks, and adds the settings below.
+Version 2.0 adds three features. SETUP is the same as Ricoh's.
 
-- **Ten film looks in IMG SET:** Velvia 50, Provia 100F, Ektar 100, Portra 400, Gold 200, Tri-X 400, HP5 Plus,
-  Hi-Contrast, Positive, Negative. They sit after Ricoh's own entries, so you pick them the same way: shooting menu,
-  ADJ lever or Fn button.
-- **Five snap distances in FOCUS:** 1 m, 1.5 m, 2 m, 2.5 m, 5 m, plus infinity, MULTI, SPOT and MF.
-- **MIN. SHUTTER:** slowest shutter before Auto ISO rises (Auto, 1/30, 1/60, 1/125, 1/250), at the bottom of the
-  shooting menu. Where needed, RESTORE DEFAULTS appears just above it.
+### Film looks
 
-SETUP is Ricoh's own again.
+Ricoh's **IMG SET** has ten more choices: Velvia 50, Provia 100F, Ektar 100, Portra 400, Gold 200, Tri-X 400,
+HP5 Plus, Hi-Contrast, Positive and Negative. Pick one from the shooting menu, the ADJ lever or the Fn button.
+
+### Snap focus distances
+
+**FOCUS** can snap to 1 m, 1.5 m, 2 m, 2.5 m or 5 m. Infinity, MULTI, SPOT and MF are still there.
+
+### Minimum shutter speed
+
+**MIN. SHUTTER**, at the bottom of the shooting menu, sets the slowest shutter speed used before Auto ISO goes up:
+Auto, 1/30, 1/60, 1/125 or 1/250. In one shooting mode, RESTORE DEFAULTS now appears just above it.
+
+## Status
 
 **What has run on a camera:** the version just before this one ran on one real GX100, with the looks and the snap
 distances working. It had one fault: pressing Right on the last menu row ran RESTORE DEFAULTS. This build fixes that
