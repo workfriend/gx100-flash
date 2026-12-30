@@ -68,17 +68,37 @@ checks both the input and the result against these SHA-256 values and writes no 
 | stock `SLAUNCH7` | `b5d505f69c6900a64024418027777147840fd7b868b859a61561959573cf24cb` |
 | custom `SLAUNCH3` | `2e56305d34adc01945fd72b5d4da0f33a21efa04bd32b32b100f2e5a51275e4c` |
 
-## 3. Flash it
+## 3. Make sure the camera is on 1.51
 
-1. Charge the battery fully. Check the camera runs firmware 1.51 (see [version screen](#version-screen)).
-2. Format an SD card **in the camera**.
-3. Copy **only** `out/cfw/SLAUNCH3` to the top level of the card. Eject it properly.
-4. Camera off, mode dial to **Movie**. Hold **Mode** (▲ on the four-way pad) and press **Playback** for a few seconds,
-   then follow the screen.
-5. Don't touch the camera or cut the power until it restarts.
-6. Turn the dial to a still mode. Live view should appear and the buttons should work.
-7. Open the shooting menu and go to the last page. Pressing Right on MIN. SHUTTER must open its list, not ask to
+With the camera off, turn the mode dial to **Movie**, hold **Macro** and press **Playback**. Look for `MAIN : V 1.51`.
+
+**If it shows an older version, update to 1.51 with Ricoh's own files first.** Format a card in the camera, copy **both**
+`out/stock/SLAUNCH3` and `out/stock/SLAUNCH7` to it, and follow [How to run an update](#how-to-run-an-update). Check
+the version again, then carry on below.
+
+## 4. Install the custom firmware
+
+The card holds **one file**, at the top level (not in a folder):
+
+```
+SLAUNCH3      <- from out/cfw/
+```
+
+Do not add `SLAUNCH7`.
+
+1. Format the card **in the camera**. This also removes any files left from an earlier update.
+2. Copy `out/cfw/SLAUNCH3` to it and eject the card properly.
+3. Follow [How to run an update](#how-to-run-an-update).
+4. Turn the dial to a still mode. Live view should appear and the buttons should work.
+5. Open the shooting menu and go to the last page. Pressing Right on MIN. SHUTTER must open its list, not ask to
    restore defaults. If it asks, answer No.
+
+## How to run an update
+
+1. Charge the battery fully and put the card in.
+2. With the camera off, turn the mode dial to **Movie**.
+3. Hold **Mode** (▲ on the four-way pad) and press **Playback** for a few seconds, then follow the screen.
+4. Don't touch the camera or cut the power until it restarts.
 
 "CHECK HEADER / CHECK SUM / CHECK SIZE ERROR" or "any invalid update file was included" means nothing was written.
 "any update file was not found" means the file is misnamed, not at the top level, or the card wasn't formatted in
@@ -100,11 +120,6 @@ never changes that data.
 **Limits:** the update runs from the camera's main program. The one bad build tried so far hung only when shooting, so
 the update still ran. A camera whose main program can't start might not accept a card update; the firmware has a backup
 program, but its ability to update from a card is untested.
-
-### Version screen
-
-Camera off, dial to **Movie**, hold **Macro** and press **Playback**. It shows `MAIN : V 1.51` for about 20 seconds.
-The custom firmware shows the same number.
 
 ### Optional: back up the adjust data first
 
