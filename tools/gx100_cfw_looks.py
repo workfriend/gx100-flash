@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """GX100 (fw 1.51) CFW: Film Look develop hooks (tone LUT + colour matrix). Generator only; tests in
-tools/cfw_tests/gx100_test_looks.py. Look data: tools/gx100_looks.py (16 looks; the camera carries 8).
+tools/cfw_tests/gx100_test_looks.py. Look data: tools/gx100_looks.py (same 16 looks as the GX200).
 
-  build(set_off=0x801) -> (code_patches [(addr, old_hex, new_hex)], seg {slot+0x10: body bytes}, labels)
+  build() -> (code_patches [(addr, old_hex, new_hex)], seg {slot+0x10: body bytes}, labels)
   seg never covers a slot's first 16 bytes (module stub); bodies are <= 0x3f0. 0x180ac010 body = 0x150 zero bytes
   (map, colour buffer, state: run-time RAM).
 
-Setting byte settings[SET_LOOK] (settings block *0x1806cf94): 0 = Off, 1..16 = look k (gx100_looks.LOOKS order),
-anything else = Off. Every GX100 address used is in PINS with its evidence.
-LOOK STRENGTH (user 2026-12-25): settings[SET_LOOK+1] (+0x802) 0 FULL / 1 HIGH / 2 MEDIUM / 3 LOW = weight w 8/6/4/2
+Look = IMG SET code in force (stock getter 0x181815a8 = settings+40, Normal in the scene modes) - 7: codes 8..17 =
+look 1..10 (TRIAL order), every stock code 0..6 or junk = no look ("Off" below). (Until 2026-12-30: settings+0x801.) Every GX100 address used is in PINS with its evidence.
+LOOK STRENGTH (user 2026-12-25; REMOVED 2026-12-30, build() now defaults to str_off=None = always FULL; the rest of
+this paragraph applies only with str_off=0x802): settings+0x802 0 FULL / 1 HIGH / 2 MEDIUM / 3 LOW = weight w 8/6/4/2
 eighths (junk = FULL). Tone: map[v] = (8*curve(v)*w + 8*v*(8-w) + 32) >> 6 (look blended with identity, one rounding;
 w = 8 is bit-identical to the old map). Colour: own words 1..12 = (look*w + stock*(8-w) + 4) >> 3, decoded from 12-bit
 sign-magnitude into a +2048-biased domain and re-encoded, only for words whose bit is set in the record's u16 blend
@@ -31,7 +32,7 @@ TONE hook (tone writer 0x181f58e0, the only caller of driver id 17, pinned below
     mapping each stock-table word byte by byte. No 4 KB buffer (no contiguous 4 KB exists once the slot stubs are
     kept). cache = r9, r8 = 0, LAST_T = k, continue at 0x181f5afc. Stock tables are only read. Proven equivalent:
     an identity look gives the same IO state and RAM as the stock flush (test).
-  The Off path uses r0..r3 only and no stack.
+  The Off path uses r0..r3 and one stack word.
 COLOUR hook (colour writer 0x181f5558, normal path only: reached only when struct+34 == 0, i.e. not B&W/SEPIA, not
   mode 8; Ricoh mono wins):
   Stock at 0x181f55a4: `seth r1,#0x182e ; lduh r1,@(-17314,r1)` (r1 = state 0x182dbc5e, 0 = normal written), then
@@ -41,7 +42,7 @@ COLOUR hook (colour writer 0x181f5558, normal path only: reached only when struc
     as the stock normal path does (so the stock buffer never goes stale, e.g. for mode 8), build own buffer =
     [stock word 0 (flag), look words 1..12], state = 0, driver(19, own buffer), LAST_C = k, exit via 0x181f57cc.
 Space: four 16-byte module-stub segments grown to 0x400; the 16 stock bytes (nop/jmp lr stub + id words) stay at
-each slot start. 0x180ab410 code; 0x180ab810 looks 1-8, 0x180abc10 looks 9-16 (record =
+each slot start, as the GX200 CFW does. 0x180ab410 code; 0x180ab810 looks 1-8, 0x180abc10 looks 9-16 (record =
 33 x u16 curve + 2 pad + 13 x u32 colour = 120 B, colour at +68); 0x180ac010 map (256) + colour buffer (52) + state; 0x180ac190 colour-strength routine.
 0x180ac400 / 0x180ac800 / 0x180acc00 are NOT used.
 """
@@ -54,17 +55,19 @@ PINS = {
     'LOCK':         (0xFF600067, 'dispatcher 0x182a6e24: ld24 0x9fff99/neg; ids>=14 set bit 3 around the handler'),
     'TBL2_17':      (0x182e21cc, 'dispatcher arg table 0x182e2188[17] = 0x182d5e2c (*=0xF0349000), read by handler 17'),
     'LUTCTL':       (0xF0348803, 'handler 0x182a7780: 0x80 before, 0x41 after the 1024 LUT words'),
-    'SETTINGS_PTR': (0x1806cf94, '*=0x18015000, size *0x1806cf98=0x1000'),
-    'ADJ_PTR':      (0x1806cf8c, 'colour writer reads adj+3248.. through it'),
+    'SETTINGS_PTR': (0x1806cf94, 'xmap GX200 0x2007f390 x139; *=0x18015000, size *0x1806cf98=0x1000'),
+    'ADJ_PTR':      (0x1806cf8c, 'xmap GX200 0x2007f388 x326; colour writer reads adj+3248.. through it'),
     'TONE_SITE':    (0x181f5ac8, 'tone writer 0x181f58e0: cache load before `beq r0,r9` (stock bytes checked)'),
     'TONE_CONT':    (0x181f5afc, 'tone writer: `beqz r0` result check after the stock cache store'),
     'TONE_CACHE':   (0x182dbc64, 'refs: load @(-17308) 0x181f5acc, store 0x181f5af4 (tone writer only; other #0xbc64 hits are 0x1802bc64 code)'),
     'TONE_TABLES':  (0x182c8734, 'only code ref 0x181f5adc; 6 monotone 4 KB LUTs (+0x1000*k), index 0..6'),
     'DRIVER':       (0x182a6e24, 'dispatcher (id, data); id 17 handler 0x182a7780 copies 1024 words synchronously'),
+    'STYLE_GET':    (0x181815a8, 'IMG SET in force: settings+40, or 1 (Normal) in the scene modes; stock develop reads it'),
     'MONO_SEL':     (0x1817f144, 'settings+40 -> 1 B&W / 2 SEPIA / 0; capture builder stores it as struct+34'),
     'COL_SITE':     (0x181f55a4, 'colour writer 0x181f5558 normal path: state load before `beqz r1,exit`'),
     'COL_EXIT':     (0x181f57cc, 'colour writer exit `pop lr -> jmp lr`'),
     'COL_STATE':    (0x182dbc5e, 'u16 state: 0 normal, 128 B&W, 129 SEPIA, 255 mode 8 (writer only)'),
+    'COL_BUF1':     (0x182dbd70, 'COL_BUF word 1: colour writer 0x181f55c0 stores the first adj coefficient there'),
     'COL_BUF':      (0x182dbd6c, 'stock 13-word buffer; words 1..12 = adj+3248+4k (lduh) on the normal path'),
 }
 TONE_OLD = 'd0c0182ea090bc64'          # seth r0,#0x182e ; ldub r0,@(-17308,r0)
@@ -81,7 +84,7 @@ MAPBUF = 0x180ac000 + HDR               # 256-byte map (runtime)
 CBUF = MAPBUF + 0x100                   # 52-byte own colour buffer (runtime, word aligned)
 STATE = MAPBUF + 0x140                  # LAST_T, LAST_C (0 in the file = hardware holds stock)
 CODE2 = MAPBUF + 0x180                  # colour-strength blend routine: same slot, after the run-time data + 0x30 gap
-STRENGTH_W = (8, 6, 4, 2)               # settings[SET_LOOK+1]: 0 FULL, 1 HIGH, 2 MEDIUM, 3 LOW (eighths); junk = FULL
+STRENGTH_W = (8, 6, 4, 2)               # settings+0x802: 0 FULL, 1 HIGH, 2 MEDIUM, 3 LOW (eighths); junk = FULL
 STRENGTH_LABELS = ('FULL', 'HIGH', 'MEDIUM', 'LOW')
 def weight(s): return STRENGTH_W[s] if 0 <= s < len(STRENGTH_W) else 8
 LOCK = 0xFF600067                       # dispatcher lock byte (ld24 0x9fff99 ; neg)
@@ -97,7 +100,7 @@ MASK_ALL = 0x0FFF                       # bit i = colour word i+1 may be blended
 MASK_MONO = 0x0249                      # B&W looks: Y coefficients (words 1, 4, 7) + Y offset (10) only; Cb/Cr words
                                         # stay at the look's 0, so every strength stays monochrome (user 2026-12-25)
 def blend_mask(name):
-    return MASK_MONO if dict((n, c) for n, _, c in LK.LOOKS)[name].get('mono') else MASK_ALL
+    return MASK_MONO if dict((n, c) for n, _, c in LK.LOOKS + LK.STYLE_LOOKS)[name].get('mono') else MASK_ALL
 
 def interp_w(p, v, w):
     """Tone value the hook sends at strength w/8: look curve (unrounded, x8) blended with identity, one rounding.
@@ -138,11 +141,12 @@ def fit(m):
         if not changed: break
     return q, max(abs(interp(q, v) - m[v]) for v in range(256))
 
-# Looks on the camera, in setting order (setting 1..8; 0 = Off). User: emulsion names only (2026-12-25: started with
+# Looks on the camera, in IMG SET order. User: emulsion names only (2026-12-25: started with
 # Velvia 50 / Portra 400 / Tri-X 400, then asked for more). Grouped: slide, colour negative, black and white.
-TRIAL = ('Velvia 50', 'Provia 100F', 'Ektar 100', 'Portra 400', 'Gold 200', 'Tri-X 400', 'HP5 Plus', 'Acros 100')
+# 2026-12-30: Acros out, Hi-Contrast / Positive / Negative in . Look k (1..10) = IMG SET code 7 + k.
+TRIAL = ('Velvia 50', 'Provia 100F', 'Ektar 100', 'Portra 400', 'Gold 200', 'Tri-X 400', 'HP5 Plus', 'Hi-Contrast', 'Positive', 'Negative')
 LABELS = {'Velvia 50': 'VELVIA50', 'Provia 100F': 'PROVIA', 'Ektar 100': 'EKTAR100', 'Portra 400': 'PORTRA',
-          'Gold 200': 'GOLD200', 'Tri-X 400': 'TRI-X400', 'HP5 Plus': 'HP5 PLUS', 'Acros 100': 'ACROS100'}
+          'Gold 200': 'GOLD200', 'Tri-X 400': 'TRI-X400', 'HP5 Plus': 'HP5 PLUS', 'Hi-Contrast': 'HI-CONTR', 'Positive': 'POSITIVE', 'Negative': 'NEGATIVE'}
 
 def selected(names=None):
     all_ = LK.build()
@@ -176,19 +180,20 @@ def pre(src):
         lines.append(l)
     return '\n'.join(lines)
 
-def code(set_off, nlook=16, str_off=None):
+STYLE_BASE = 8                          # IMG SET codes 8.. = looks (stock codes are 0..6)
+def code(nlook=16, str_off=None, style_base=STYLE_BASE):
     assert 1 <= nlook <= 16
-    if str_off is None: str_off = set_off + 1
-    c2 = code2()[1]
+    c2 = code2(style_base)[1]
     P = {k: v[0] for k, v in PINS.items()}
     lt, lc = STATE, STATE + 1
+    # str_off None (the shipped build): strength is always FULL, whatever an older build left at settings+0x802
+    load = lambda r: f'ldi {r},#0' if str_off is None else f'ldub {r},@({str_off},r1)'
     src = f'''
 ; ===================== TONE (entered by bl from 0x181f5ac8; r9 = table index) =====================
 tone:
-    li32 r1,#{P['SETTINGS_PTR']:#x}
-    ld r1,@r1
-    ldub r2,@({set_off},r1)
-    addi r2,#-1
+    push lr
+    bl {c2['getlook']:#x}                ; r2 = look - 1 (clobbers r0, r1)
+    pop lr
     cmpui r2,#{nlook}
     bc t_look
 t_off:
@@ -214,7 +219,7 @@ t_look:
     addi r2,#1                ; look k
     li32 r1,#{P['SETTINGS_PTR']:#x}
     ld r1,@r1
-    ldub r3,@({str_off},r1)   ; strength 0..3, junk -> 0 (FULL)
+    {load('r3')}   ; strength 0..3, junk -> 0 (FULL)
     cmpui r3,#4
     bc t_sok
     ldi r3,#0
@@ -333,10 +338,11 @@ t_lut:
     jmp r1
 ; ===================== COLOUR (entered by bl from 0x181f55a4; r0 = 0 must survive Off/skip) =====================
 colour:
-    li32 r2,#{P['SETTINGS_PTR']:#x}
-    ld r2,@r2
-    ldub r3,@({set_off},r2)
-    addi r3,#-1
+    push lr
+    bl {c2['getlook']:#x}
+    pop lr
+    mv r3,r2
+    ldi r0,#0                 ; the writer's skip-path return value
     cmpui r3,#{nlook}
     bc c_look
     li32 r2,#{lc:#x}
@@ -354,7 +360,7 @@ c_look:
     addi r3,#1
     li32 r1,#{P['SETTINGS_PTR']:#x}
     ld r1,@r1
-    ldub r1,@({str_off},r1)   ; strength 0..3, junk -> 0 (FULL)
+    {load('r1')}   ; strength 0..3, junk -> 0 (FULL)
     cmpui r1,#4
     bc c_sok
     ldi r1,#0
@@ -430,7 +436,7 @@ recptr:
     assert CODE + len(b) <= 0x180ab800, f'code {len(b)} B overflows slot 0x180ab400'
     return b, labels
 
-def code2():
+def code2(style_base=STYLE_BASE):
     """cblend (r6 = w 2..6, r1 = blend mask, bit i = word i+1): own buffer words 1..12 = blend(look, stock buffer
     word) where the bit is set, else left = look word. Clobbers r0..r5, r7."""
     src = f'''
@@ -487,6 +493,15 @@ cb_next:
     addi r7,#-1
     bnez r7,cb_loop
     jmp lr
+; getlook: r2 = IMG SET code in force - {style_base} (>= nlook unsigned = no look); clobbers r0, r1
+getlook:
+    push lr
+    li32 r0,#{PINS['STYLE_GET'][0]:#x}
+    jl r0
+    pop lr
+    mv r2,r0
+    addi r2,#-{style_base}
+    jmp lr
 '''
     b, labels = A.asm(pre(src), CODE2)
     assert CODE2 + len(b) <= 0x180ac400
@@ -498,23 +513,23 @@ def stock_headers():
     for l in SLOTS: assert len(h[l]) == HDR, hex(l)
     return h
 
-def build(set_off=0x801, cache=None, identity=False, names=None, str_off=None):
-    """names: subset of look names in setting order (e.g. TRIAL); setting 1..len(names), anything else = Off."""
+def build(cache=None, identity=False, names=None, str_off=None, style_base=STYLE_BASE):
+    """names: subset of look names in order (e.g. TRIAL); IMG SET code STYLE_BASE.. = look 1.., anything else = no look."""
     nlook = len(selected(names))
     """cache: override TONE_CACHE (mutation testing only)."""
     if cache is not None: PINS['TONE_CACHE'] = (cache, 'MUTATION')
     try:
-        c, labels = code(set_off, nlook, str_off)
+        c, labels = code(nlook, str_off, style_base)
     finally:
         if cache is not None: PINS['TONE_CACHE'] = (0x182dbc64, 'restored')
     recs = records(identity, names)
     s1 = b''.join(recs[:8]); s2 = b''.join(recs[8:])
     seg = {}                                   # only slots actually used are listed                                   # keyed at slot + 0x10: the 16 stub bytes are never part of the output
-    for base, body in ((0x180ab400, c), (0x180ab800, s1), (0x180abc00, s2), (0x180ac000, bytes(CODE2 - MAPBUF) + code2()[0])):
+    for base, body in ((0x180ab400, c), (0x180ab800, s1), (0x180abc00, s2), (0x180ac000, bytes(CODE2 - MAPBUF) + code2(style_base)[0])):
         if not body: continue                  # trial build: slot 0x180abc00 not needed
         assert len(body) <= 0x400 - HDR, (hex(base), len(body))
         seg[base + HDR] = body
-    labels = dict(labels, **code2()[1])
+    labels = dict(labels, **code2(style_base)[1])
     bl_t = A.asm(f'bl {labels["tone"]:#x}\nnop', PINS['TONE_SITE'][0])[0]
     bl_c = A.asm(f'bl {labels["colour"]:#x}\nnop', PINS['COL_SITE'][0])[0]
     patches = [(PINS['TONE_SITE'][0], TONE_OLD, bl_t.hex()), (PINS['COL_SITE'][0], COL_OLD, bl_c.hex())]

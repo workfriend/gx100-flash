@@ -18,6 +18,7 @@ for m in gx100; do
     python3 -I "$T/mkflat.py" "fw/${m}_3.bin" "dis/$m.bin"
     "$OBJDUMP" -D -b binary -m m32r -EB --adjust-vma="$(cat "dis/$m.base")" "dis/$m.bin" > "dis/$m.s"
     python3 "$T/index.py" "$m"
+    python3 "$T/callgraph.py" "$m"
   ) &
 done
 wait

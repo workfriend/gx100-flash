@@ -29,7 +29,7 @@ RUNS = {'still 0x181ec518': (0x181ec518, D.STOP_AFTER_PARAMS),
         'live B 0x181ec834': (0x181ec834, [(0x181ec920, 'd0c01801', 'ff000015')]),      # -> 0x181ec974
         'live C 0x181f1080': (0x181f1080, []),
         'AE copy 0x18245f8c': (AE, [])}
-SETS = {'all off': (0, 0, 0), 'on': (4, 1, 2), 'junk FF': (255, 255, 255)}
+SETS = {'all off': (1, 0, 0), 'on': (8, 4, 2), 'junk FF': (255, 255, 255)}       # IMG SET code, min shutter, strength
 
 def patch(addr, src):
     c = A.asm(src, addr)[0]; d, base = G.flat()
@@ -68,7 +68,7 @@ def after_boot(path, ram):
 
 def one(segs, run, sets):
     target, code = RUNS[run]
-    st = bytearray(G.SETTINGS_SZ); st[40] = 1; st[41:47] = b'\3' * 6; st[0x800:0x803] = bytes(sets)
+    st = bytearray(G.SETTINGS_SZ); st[40], st[0x800], st[0x802] = sets; st[41:47] = b'\3' * 6; st[0x803] = sets[0]
     G.IO_PAGES = [] if target == AE else list(D.DEV_IO)
     p = {} if target == AE else dict(D.BASE_POKES) | {D.STRUCT: bytes(0x800)}
     try: ram, io = G.call(target, r4=D.STRUCT, settings=st, pokes=p, code=code, os_stub=True, timeout=20, segs=segs)

@@ -4,10 +4,38 @@ Mostly static analysis and emulation; camera results are marked. Addresses are l
 
 ## RESUME HERE (status 2026-12-30)
 (Dated `results/` logs named below are not in this repo.)
-**The CFW (second build, sha256 1d0a36dd…e5cd) is on the camera and works:** it boots and shoots, colour and B&W looks
-apply to JPEGs, and MIN. SHUTTER holds the limit (at 1/60: shots at 1/55, ISO 383-436; before, 1/28-1/30 at ISO
-209-238; R1083283/4). PORTRA looks flat by design (user: leave it). An XPRO look was asked for, then withdrawn.
-Not checked on camera: IMG SET mono with a look set, settings persisting after power-off, RAW+JPEG.
+**Release 2.0 (sha256 2e56305d…5e4c, firmware checksum 0x4d263ba3) passes the emulator suites and has not been on a
+camera.** The build just before it ran on a real GX100: looks, snap distances (makernote subdir tag 0x0008 upper 16
+bits = 1024, 683, 512, 410, 205, 0 for 1 m .. infinity) and menus worked, except that LOOK STRENGTH, and after its
+removal MIN. SHUTTER, sat on row 14 and ran RESTORE DEFAULTS. 2.0 fixes that. Next: flash it and press Right on both
+bottom rows of the shooting menu. Sections after "Shooting-menu CFW" describe the 1.0 design (rows in SETUP).
+
+## Shooting-menu CFW, release 2.0 (2026-12-30) — `tools/gx100_cfw.py` docstring has every hook and table
+Menus: IMG SET = 7 stock entries + 10 looks (VELVIA50 PROVIA EKTAR100 PORTRA GOLD200 TRI-X400 HP5 PLUS HI-CONTR POSITIVE
+NEGATIVE; Acros out), codes 8..17 in settings+40. FOCUS = MULTI, SPOT, MF, 1M, 1.5M, 2M, 2.5M, 5M, infinity. MIN. SHUTTER
+is the last row of the five shooting lists that have IMG SET. SETUP is stock again.
+- **Settings:** +0x800 MIN. SHUTTER, +0x803 distance 1..5 (0 / junk = 2.5M = the camera's own
+  adj+0x892), +0x801 and +0x802 retired. The stock FOCUS byte stays SNAP (2) for every distance.
+- **Correction to the trace below:** settings+79 / table 0x182d8542 / setter 0x1817dba4 are WHITE BALANCE. FOCUS is settings+83
+  (0 MULTI, 6 SPOT, 1 MF, 2 SNAP, 3 INF), setter 0x1817e354, tables 0x182d8580 / 0x182d8586.
+- **ADJ lever:** 0x1819d978 maps lever slot settings+89 (0..3) -> assignment +192 / +88 / +429 / +430 -> popup state 0x182d8464
+  (7 FOCUS, 8 IMG SET) -> opener switch 0x1819dd34, the only caller of both openers. So ADJ and Fn show the same popups.
+- **Traps:** quick popup painter 0x180b82f4 reads a 7-entry hint table 0x181254fc without a bounds check (guarded); menu popup
+  painter 0x180d3490 drew SETTING2's arrow on the last line (fixed at 0x180d370c, found by rendering).
+- The three "extra item arrays" (0x18108bf8, 0x181091bc, 0x181096b0, plus 0x18109268) belong to a leftover menu set; no
+  reference to their containers was found, left stock.
+- **Lens:** distance words 1024/m = 1024, 683, 512, adj, 205; read afresh at S1 and at capture. Emulated lens targets with the
+  camera's own adjust dump: 656, 654, 653, 652, 651 (1M .. 5M). Steps are 1-2 units apart: real sharpness is a camera question.
+- **Limits:** looks are off (Normal) in scene modes, as stock does with IMG SET. Distance and min shutter are global, not
+  stored per My Setting. RESTORE DEFAULTS now resets them. Movie and scene FOCUS lists also have the distances.
+- **Right on row 14 runs RESTORE DEFAULTS by row number**, whatever the row says (predicate 0x1819c3f4: menu kind 5
+  or 15 and row == byte 0x183b095d = 14; other action rows are numbers too, block at 0x183b0950, filled by 0x1817c70c).
+  Tab 8 has 13 stock rows, so an appended row lands on 14: it gets tab 0's own RESTORE DEFAULTS entry and MIN. SHUTTER
+  goes to 15. Any future row added to a shooting menu must avoid these numbers.
+- **The code sites are a table** (`gx100_cfw.SITES`), so patching needs no disassembler;
+  `tools/cfw_tests/gx100_test_sites.py` re-derives it from the listing.
+
+## History: release 1.0
 
 The first build (sha256 1a5dbe7c…) hung in shooting mode; cause below. Stock `SLAUNCH3` alone recovered the camera.
 The sections below are the history, written before the second build was flashed.
@@ -317,7 +345,7 @@ Tools `tools/gx100_dev_emu.py`, `tools/gx100_dev_diff.py`; logs `results/develop
 - Before the label-font loops were included, some glyphs rendered as noise in the emulator on STOCK and CFW alike
   (Japanese セットアップ / コンバージョンレンズ / 終了, and the English ">" after "SHTG STGS"). Emulator-setup gap, not firmware.
 - New CFW rows use the same English text in all 9 language tables, so they read MIN. SHUTTER / FILM LOOK in Japanese too.
-- `tools/gx100_menu_gif.py`: walk-through GIF, each frame one simulator run of the built image (init -> first k keys
+- `gx100_menu_gif.py` (release 1.0 only): walk-through GIF, each frame one simulator run of the built image (init -> first k keys
   through the real key engine -> firmware painters). Init loads the UI language from settings; the script sets English.
 
 ## LOOK STRENGTH row (2026-12-25)

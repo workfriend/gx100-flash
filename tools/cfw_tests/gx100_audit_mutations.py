@@ -19,20 +19,23 @@ def ref_has_looks():
         if load == 0x180ab400: return any(raw[0x200 + off + 0x10:0x200 + off + 0x400])
     return False
 
-SP = "{PINS['SETTINGS_PTR'][0]:#x}"; AP = "{PINS['ADJ_PTR'][0]:#x}"
+OFFS = 'SET_MINSHUT, SET_DIST = 0x800, 0x803'
 CASES = [  # (name, old text in gx100_cfw.py, new text, section that must fail)
     ('control (unchanged)', None, None, None),
-    ('settings pointer typo in init stub (0x1806cf94 -> 0x1806cf98, a real stock global)',
-     f"        push r3\n        li32 r1,#{SP}", "        push r3\n        li32 r1,#0x1806cf98", '3'),
-    ('Film Look byte moved onto a stock-used offset (0x801 -> 0x1c0)', 'SET_MINSHUT, SET_LOOK, SET_STRENGTH = 0x800, 0x801, 0x802', 'SET_MINSHUT, SET_LOOK, SET_STRENGTH = 0x800, 0x1c0, 0x802', '4'),
-    ('Look Strength byte moved onto a stock-used offset (0x802 -> 0x1c1)', 'SET_MINSHUT, SET_LOOK, SET_STRENGTH = 0x800, 0x801, 0x802', 'SET_MINSHUT, SET_LOOK, SET_STRENGTH = 0x800, 0x801, 0x1c1', '4'),
-    ('Film Look byte onto the settings checksum word (0x801 -> 0xffd)', 'SET_MINSHUT, SET_LOOK, SET_STRENGTH = 0x800, 0x801, 0x802', 'SET_MINSHUT, SET_LOOK, SET_STRENGTH = 0x800, 0xffd, 0x802', '4'),
-    ('new-row cur byte off by one (item+10)', 'curs = [new_list + 12 * (27 + i) + 9 ', 'curs = [new_list + 12 * (27 + i) + 10 ', '3'),
-    ('re-pointed row-value sites off by one', '        new = new_list + (tgt - old)\n', '        new = new_list + (tgt - old) + 1\n', '3'),
-    ('init hook target 4 bytes off', "A.asm(f'bl {a_in:#x}'", "A.asm(f'bl {a_in + 4:#x}'", '3'),
-    ('stub constant into the slot module-stub bytes (0x180aac04)', "        li32 r3,#{cur:#x}", "        li32 r3,#0x180aac04", '3'),
-    ('hook code back in section 1, which the camera never loads', 'SLOT_CODE = 0x180ac400', 'SLOT_CODE = 0x1807f400', '1'),
-    ('wrong adjust pointer injected (0x2007f388)', f"        li32 r1,#{AP}", "        li32 r1,#0x2007f388", '3'),
+    ('settings pointer typo (0x1806cf94 -> 0x1806cf98, a real stock global)', "    sync:                                   ; settings -> cur in every list; clobbers r0..r3\n        li32 r1,#{SP:#x}", "    sync:\n        li32 r1,#0x1806cf98", '3'),
+    ('Min Shutter byte moved onto a stock-used offset (0x800 -> 0x1c0)', OFFS, 'SET_MINSHUT, SET_DIST = 0x1c0, 0x803', '4'),
+    ('snap distance byte moved onto a stock-used offset (0x803 -> 0x1c1)', OFFS, 'SET_MINSHUT, SET_DIST = 0x800, 0x1c1', '4'),
+    ('snap distance byte onto the settings checksum word (0x803 -> 0xffd)', OFFS, 'SET_MINSHUT, SET_DIST = 0x800, 0xffd', '4'),
+    ('new-row cur byte off by one (item+10)', 'curs.append(new_list[tab] + 12 * (cnt + extra) + 9)', 'curs.append(new_list[tab] + 12 * (cnt + extra) + 10)', '3'),
+    ('moved lists re-pointed one byte off', 'for site in SITES[old]: repoint(site, old, new_list[tab])', 'for site in SITES[old]: repoint(site, old, new_list[tab] + 1)', '3'),
+    ('two moved lists swapped (tab 6 references get list 7)', 'for site in SITES[old]: repoint(site, old, new_list[tab])', 'for site in SITES[old]: repoint(site, old, new_list[7 if tab == 6 else tab])', '3'),
+    ('IMG SET position table re-pointed to the FOCUS table', '(IMG_SITES, IMG_TAB, t_img)', '(IMG_SITES, IMG_TAB, t_f5)', '3'),
+    ('one IMG SET table site forgotten', '        for site in SITES[old]: repoint(site, old, new)', '        for site in SITES[old][:5]: repoint(site, old, new)', '3'),
+    ('init hook target 4 bytes off', "br_to(a, 'bl', rl[f'init{i}'],", "br_to(a, 'bl', rl[f'init{i}'] + 4,", '3'),
+    ('livefocus hook lands in snapload4', "br_to(0x1819eafc, 'bl', ol['livefocus'])", "br_to(0x1819eafc, 'bl', ol['livefocus'] + 4)", '3'),
+    ('stub constant into the slot module-stub bytes (0x180aac04)', "        li32 r1,#{curtab:#x}\n    sl:", "        li32 r1,#0x180aac04\n    sl:", '3'),
+    ('hook code back in section 1, which the camera never loads', 'SLOT_CODE, SLOT_CODE2 = 0x180ac400, 0x180acc00', 'SLOT_CODE, SLOT_CODE2 = 0x1807f400, 0x180acc00', '1'),
+    ('GX200 adjust pointer injected (0x2007f388)', "        li32 r1,#{AP:#x}", "        li32 r1,#0x2007f388", '5'),
 ]
 
 def run(name, old, new, want, looks):
@@ -60,7 +63,7 @@ def main():
     looks = ref_has_looks()
     print(f'reference build {REF}: looks {"included" if looks else "not included"}')
     allok = True
-    with cf.ThreadPoolExecutor(3) as ex: results = list(ex.map(lambda c: run(*c, looks), CASES))   # own dir per case
+    with cf.ThreadPoolExecutor(5) as ex: results = list(ex.map(lambda c: run(*c, looks), CASES))   # own dir per case
     for name, want, res, note, ok in results:
         allok &= ok
         print(f'{"OK  " if ok else "MISS"} {name:82} expect {"PASS" if want is None else "FAIL in " + want:10} got {res} {note}')

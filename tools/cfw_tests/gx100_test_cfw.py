@@ -1,187 +1,260 @@
 #!/usr/bin/env python3
-"""GX100 CFW regression suite, run on the BUILT SLAUNCH3 (its own segments are loaded, not the generator's idea of
-them). Run from m32r-cam/work:  python3 -I ../tools/cfw_tests/gx100_test_cfw.py ../gx100/cfw/build/SLAUNCH3
+"""GX100 CFW v3 regression suite on the BUILT SLAUNCH3 (camera-loaded sections only). Run from m32r-cam/work:
+    python3 -I ../tools/cfw_tests/gx100_test_cfw.py [../gx100/cfw/build/SLAUNCH3]
 
-1 container   firmware checksum routine 0x1803490c over the built body == stored; header type/name == stock.
-2 init        SETUP init 0x181c8c50(r4=2) stock vs CFW for many settings: rows 1..27 cur (new list) == stock (old
-              list); new rows cur == mapping; every other RAM byte equal (outside list copies, patched code, stack).
-3 apply       SETUP apply 0x181c9838 with identical row values (valid + junk) on both: settings block equal except
-              +0x800/+0x801/+0x802 == cur-1 (junk -> 0 and cur repaired to 1); rows 1..27 repairs identical to stock.
-4 popup       menu engine 0x180bf704 keys Down(30)/Up(29) with the popup open (state+66 = 3): cursor stays within
-              1..nopt for the new rows (MIN. SHUTTER, FILM LOOK, LOOK STRENGTH); stock 13-option row behaves the same on stock and CFW.
-5 minshut     Tv copy + zoom on the CFW image: Auto values == stock, 1..4 -> 79/95/111/127 at every zoom.
+1 container  the firmware's own checksum routine 0x1803490c over the built body == stored; header name/type == stock.
+2 setup      SETUP is stock: no patch inside its list or its init / apply code; init + apply give the same RAM as stock.
+3 init       every shooting tab x every IMG SET code (stock, looks, junk) x FOCUS code x distance: cur of the stock rows ==
+             stock except the remapped ones; new rows' cur; no other RAM byte differs.
+4 commit     init -> commit with nothing touched leaves every setting as stock does (looks and distance survive);
+             a changed new row in one list is stored and copied to the other four; junk cur ignored and repaired.
+5 quick      quick popups: opening position, live update at every entry (IMG SET, FOCUS with / without MF, AF/MF),
+             an update is posted for every move incl. distance-only ones, commit, out-of-range cursor.
+6 snap       the three readers of the snap word and the lens position, every distance, real adjust dump; other modes.
+7 defaults   the stock default routine also zeroes the three new settings; everything else as stock.
+8 minshut    Tv copy + zoom: AUTO == stock, 1..4 -> 79/95/111/127 at every zoom.
 """
-import sys, os, struct, random
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-import gx100_emu as G, gx100_cfw as C, ricoh_file as K
+import glob
+import os, sys, random
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gx100_shoot import *
+import ricoh_file as K
+check = Checks()
+RAW, STOCK = K.load(PATH), K.load(G.FW)
+SLOTSPAN = (0x180aac00, 0x180ad000)
+EX = [(a, a + len(nw) // 2) for a, _, nw in P] + [SLOTSPAN, (0x187B0000, 0x187F1000)] + \
+     [(TABS[t][2], TABS[t][2] + 12 * TABS[t][3]) for t in MOVED]
+import gx100_shoot as H
+def ramdiff(a, b, extra=()): return H.ramdiff(a, b, EX + list(extra))
+def eff(d): return d if 1 <= d <= 5 else 4
 
-PATH = sys.argv[1] if len(sys.argv) > 1 else '../gx100/cfw/build/SLAUNCH3'
-RAW = K.load(PATH); STOCK = K.load(G.FW)
-CS = G.camera_segments(PATH); SS = G.camera_segments(G.FW)       # only what the camera loads
-def _has_looks(raw):      # look slots (0x180ab400..) grown in the built file?
-    for i in range(0x20, 0x160, 20):
-        off, load, size, _, _ = struct.unpack_from('>5I', raw, i)
-        if load == 0x180ab400: return any(raw[0x200 + off + 0x10:0x200 + off + 0x400])
-    return False
-LOOKS_BUILT = _has_looks(RAW)
-P, SEG, INFO = C.patches(with_looks=LOOKS_BUILT)
-NEW, OLD = INFO['new_list'], C.PINS['SETUP_LIST'][0]
-fails = 0; n = 0
-def check(ok, msg):
-    global fails, n
-    n += 1
-    if not ok: fails += 1; print('FAIL', msg)
+IMGS = list(range(0, 20)) + [128, 255]
+IMGPOS = {c: p for p, c in enumerate(C.IMG_CODES) if p}
+def want_focus(tab, foc, dist, stock):
+    if tab == 3: return {0: 1, 6: 2, 2: eff(dist) + 2}.get(foc, 8)
+    return {0: 1, 6: 2, 1: 3, 2: eff(dist) + 3}.get(foc, 9)
 
-def excl_ranges():
-    r = [(OLD, OLD + 12 * 27), (NEW, NEW + 12 * C.NROWS), (0x187E0000, 0x187F0000)]     # list copies, harness stack
-    r += [(a, a + len(nw) // 2) for a, _, nw in P] + [(0x181c924c, 0x181c9250)]
-    r += [(l, l + 0x400) for l in (0x1807f400,) + tuple(0x180aac00 + 0x400 * k for k in range(9))]
-    return [(a - G.RAM_LO, b - G.RAM_LO) for a, b in r]
-EX = excl_ranges()
-def ramdiff(a, b):
-    """Byte offsets (RAM-relative) that differ, outside the excluded ranges."""
-    out = []
-    for k in range(0, len(a), 4):
-        if a[k:k + 4] == b[k:k + 4]: continue
-        for j in range(k, k + 4):
-            if a[j] != b[j] and not any(lo <= j < hi for lo, hi in EX): out.append(j)
-    return out
+# ---- 1
+if part(1):
+    body = bytes(RAW[0x200:]); BUF = 0x18400000
+    ram, _ = G.call(0, seq=[(0x1803490c, {4: BUF, 5: 0, 6: len(body)})], pokes={BUF: body}, timeout=120, segs=SS)
+    fs = G.rd(ram, G.SEQ_RESULTS, '>I')
+    check(fs == K.stored_sum(RAW), f'firmware checksum {fs:#x} != stored {K.stored_sum(RAW):#x}')
+    check(RAW[:0x20] == STOCK[:0x20] and len(RAW) == len(STOCK), 'header name/type or length changed')
+    print(f'1 container: firmware checksum {fs:#x} {"MATCH" if fs == K.stored_sum(RAW) else "MISMATCH"}')
 
-def img(segs, addr, n):
-    for l, by in segs:
-        if l <= addr and addr + n <= l + len(by): return bytes(by[addr - l: addr - l + n])
-    raise KeyError(hex(addr))
+# ---- 2
+if part(2):
+    bad = [hex(a) for a, _, _ in P if 0x181c8c50 <= a < 0x181c9f60 or 0x18109cc4 <= a < 0x18109e08 or a in (0x18109e38, 0x18109e46)]
+    check(not bad, f'patches inside SETUP: {bad}')
+    INIT_STOP = [(0x181c924c, 'd5c01810', A.asm('bra 0x181c9290', 0x181c924c)[0].hex())]     # emulation only: 3 UI calls after init
+    for seed in range(4):
+        rnd = random.Random(seed); st = bytearray(G.SETTINGS_SZ)
+        for i in range(470): st[i] = rnd.randrange(4)
+        st[0x800:0x804] = bytes([3, 7, 2, 5]); r = []
+        for segs in (SS, CS):
+            ram, _ = G.call(0, seq=[(0x181c8c50, {4: 2}), (0x181c9838, {})], settings=st, os_stub=True, segs=segs, allow_print=True, code=INIT_STOP)
+            r.append(ram)
+        check(not ramdiff(*r), f'SETUP seed {seed}: RAM differs {ramdiff(*r)[:6]}')
+    print('2 setup: list, init and apply untouched; same RAM as stock')
 
-# ---- 1 container
-body = bytes(RAW[0x200:]); BUF = 0x18400000
-ram, _ = G.call(0, seq=[(0x1803490c, {4: BUF, 5: 0, 6: len(body)})], pokes={BUF: body}, timeout=300, segs=SS)
-fs = G.rd(ram, G.SEQ_RESULTS, '>I')
-check(fs == K.stored_sum(RAW), f'firmware checksum {fs:#x} != stored {K.stored_sum(RAW):#x}')
-check(RAW[:0x20] == STOCK[:0x20] and RAW[0x10:0x18] == STOCK[0x10:0x18], 'header name/type changed')
-check(len(RAW) == len(STOCK), 'file length changed')
-print(f'1 container: firmware checksum {fs:#x} {"MATCH" if fs == K.stored_sum(RAW) else "MISMATCH"}')
+# ---- 3
+if part(3):
+    G.IO_PAGES = list(COMMIT_IO)
+    def init_case(a):
+        tab, img, foc, dist, ms, sg = a
+        st = settings(tab, img=img, focus=foc, dist=dist, ms=ms, sg=sg)
+        rs, _, _ = drive(0, tab, [], st, commit=False); rc, _, _ = drive(1, tab, [], st, commit=False)
+        fr = TABS[tab][7]; ex = [(TABS[tab][2] + 12 * fr - 12, TABS[tab][2] + 12 * fr)] if fr and tab not in MOVED else []
+        n = TABS[tab][3]
+        return a, [cur(rs, 0, tab, r) for r in range(1, n + 1)], [cur(rc, 1, tab, r) for r in range(1, n + 1)], \
+            {t: cur(rc, 1, t, msrow(t)) for t in MOVED}, ramdiff(rs, rc, ex)
+    jobs = []
+    for tab in TABS:
+        for img in (IMGS if TABS[tab][8] else [1]): jobs.append((tab, img, 0, 0, img % 7, img % 6))
+        for foc in ((0, 6, 1, 2, 3) if tab != 3 else (0, 6, 2, 3)):
+            for dist in (range(0, 8) if foc == 2 else (0, 3)): jobs.append((tab, 1, foc, dist, 0, 0))
+    for (tab, img, foc, dist, ms, sg), rs, rc, nw, d in pmap(init_case, jobs):
+        n = TABS[tab][3]; fr, ir = TABS[tab][7:]; tag = f'init tab {tab} img {img} focus {foc} dist {dist}'
+        for row in range(1, n + 1):
+            s, c = rs[row - 1], rc[row - 1]
+            if row == ir: check(c == IMGPOS.get(img, 1) and (img > 6 or c == s), f'{tag}: IMG SET row {c}, stock {s}')
+            elif row == fr: check(c == want_focus(tab, foc, dist, s), f'{tag}: FOCUS row {c}, stock {s}')
+            else: check(c == s, f'{tag}: row {row} cur {c} stock {s}')
+        if tab in MOVED:
+            for t in MOVED:
+                got = nw[t]
+                check(got == (ms + 1 if ms < 5 else 1), f'{tag}: new row of list {t} = {got}')
+        check(not d, f'{tag}: RAM differs {d[:6]}')
+    print(f'3 init: {len(jobs)} cases over tabs {list(TABS)}')
 
-# ---- 2 init
-# EMULATION-ONLY harness patch, applied identically to stock and CFW: after the row-value stores (and the CFW
-# hook at 0x181c9248) init makes three UI calls (0x180b9cc8, job-43 post 0x180b9db4, 0x180b9ef0) that fault on
-# uninitialised UI state in the simulator; 0x181c924c 'seth r5,#0x1810' -> 'bra 0x181c9290' (its own epilogue).
-import m32asm as A
-INIT_STOP = [(0x181c924c, 'd5c01810', A.asm('bra 0x181c9290', 0x181c924c)[0].hex())]
-def run_init(segs, s_ms, s_fl, seed, s_st=0):
-    rnd = random.Random(seed); st = bytearray(G.SETTINGS_SZ)
-    for i in range(0, 470): st[i] = rnd.randrange(0, 4)       # stock rows' settings: plausible small values
-    st[0x800] = s_ms; st[0x801] = s_fl; st[0x802] = s_st
-    ram, _ = G.call(0x181c8c50, r4=2, settings=st, os_stub=True, segs=segs, allow_print=True, timeout=120, code=INIT_STOP)
-    return ram
-cases = [(0, 0, 0), (1, 1, 1), (4, 3, 3), (5, 4, 4), (255, 255, 255), (2, 9, 2), (127, 0, 5), (3, 2, 0)]
-for k, (ms, fl, sg) in enumerate(cases):
-    rs = run_init(SS, ms, fl, k, sg); rc = run_init(CS, ms, fl, k, sg)
-    st_cur = [rs[OLD + 12 * i + 9 - G.RAM_LO] for i in range(27)]
-    cf_cur = [rc[NEW + 12 * i + 9 - G.RAM_LO] for i in range(27)]
-    check(st_cur == cf_cur, f'init {ms},{fl}: rows 1..27 cur differ {st_cur} vs {cf_cur}')
-    NM, NL, NS = len(C.MINSHUT_OPTS), len(C.LOOK_OPTS), len(C.STRENGTH_OPTS)
-    want = (ms + 1 if ms < NM else 1, fl + 1 if fl < NL else 1, sg + 1 if sg < NS else 1)
-    got = (rc[INFO['cur_ms'] - G.RAM_LO], rc[INFO['cur_fl'] - G.RAM_LO], rc[INFO['cur_st'] - G.RAM_LO])
-    check(got == want, f'init {ms},{fl},{sg}: new rows cur {got} want {want}')
-    d = ramdiff(rs, rc)
-    check(not d, f'init {ms},{fl}: other RAM differs at ' + ' '.join(hex(G.RAM_LO + x) for x in d[:8]))
-print(f'2 init: {len(cases)} settings cases')
+# ---- 4
+if part(4):
+    G.IO_PAGES = list(COMMIT_IO)
+    def commit_case(a):
+        tab, img, foc, dist, ms, sg, edits = a
+        st = settings(tab, img=img, focus=foc, dist=dist, ms=ms, sg=sg)
+        rs, _, _ = drive(0, tab, [], st)
+        tail = []
+        if edits:                                    # change cur bytes between init and commit
+            tail = [(HL['pokeb'], {4: lst(1, tab) + 12 * (msrow(tab) - 1 + k) + 9, 5: v}) for k, v in edits] + [(TABS[tab][1], {4: 0})]
+        rc, _, _ = drive(1, tab, [], st, commit=not edits, tail=tail)
+        return a, sett(rs), sett(rc), {t: cur(rc, 1, t, msrow(t)) - 1 for t in MOVED}
+    jobs = []
+    for tab in TABS:
+        for img in ([0, 1, 2, 3, 4, 5, 6] + list(range(8, 18)) if TABS[tab][8] else [1]):
+            jobs.append((tab, img, 0, img % 6, img % 5, img % 4, ()))
+        for foc in ((0, 6, 1, 2, 3) if tab != 3 else (0, 6, 2, 3)):
+            for dist in (range(0, 6) if foc == 2 else (0, 3)): jobs.append((tab, 1, foc, dist, 2, 1, ()))
+        if tab in MOVED:
+            for ms in range(5):
+                for k in range(1, 6): jobs.append((tab, 9, 2, 3, ms, 2, ((0, k),)))
+            jobs += [(tab, 9, 2, 3, 2, 1, ((0, v),)) for v in (0, 6, 99, 255)]
+    for (tab, img, foc, dist, ms, sg, edits), rs, rc, nw in pmap(commit_case, jobs):
+        a, b = bytearray(rs), bytearray(rc); tag = f'commit tab {tab} img {img} focus {foc} dist {dist} ms {ms} sg {sg} edits {edits}'
+        if TABS[tab][8]: check(b[40] == img, f'{tag}: IMG SET code became {b[40]}'); a[40] = b[40] = 0
+        if foc == 2 and TABS[tab][7]: check(b[C.SET_DIST] == eff(dist), f'{tag}: distance became {b[C.SET_DIST]}')
+        else: check(b[C.SET_DIST] == dist, f'{tag}: distance changed to {b[C.SET_DIST]}')
+        w_ms = dict(edits).get(0, 0)
+        want = w_ms - 1 if 1 <= w_ms <= 5 else ms
+        check((b[0x802], b[C.SET_MINSHUT]) == (sg, want), f'{tag}: +0x802, min shutter {(b[0x802], b[C.SET_MINSHUT])} want {(sg, want)}')
+        if tab in MOVED:
+            for t in MOVED:
+                got = nw[t]; check(got == want, f'{tag}: list {t} shows {got}')
+        a[0x800:0x804] = b[0x800:0x804] = bytes(4)
+        d = [hex(i) for i in range(len(a)) if a[i] != b[i]]; check(not d, f'{tag}: other settings differ {d[:6]}')
+    # commit(2) must do nothing; a commit before any init must not touch the new settings
+    for tab in MOVED:
+        st = settings(tab, ms=3, sg=2, dist=1); G.IO_PAGES = list(COMMIT_IO)
+        for r4 in (0, 2):
+            r, _ = G.call(0, seq=[(ROWIDX, {}), (TABS[tab][1], {4: r4})], settings=st, pokes={MODE: bytes([TABS[tab][4]]), SUB: bytes([TABS[tab][6]])},
+                          os_stub=True, segs=CS, allow_print=True)
+            check(sett(r)[0x800:0x803] == st[0x800:0x803], f'commit({r4}) before init on tab {tab}: {sett(r)[0x800:0x804].hex()}')
+    print(f'4 commit: {len(jobs)} cases')
 
-# ---- 3 apply
-def run_apply(segs, list_addr, curs, ms, fl, seed, sg=1):
-    rnd = random.Random(seed); st = bytearray(G.SETTINGS_SZ)
-    for i in range(0, 470): st[i] = rnd.randrange(0, 4)
-    pk = {}
-    lst = bytearray(img(SS, OLD, 12 * 27))
-    for i, c in enumerate(curs): lst[12 * i + 9] = c
-    if list_addr == NEW:
-        full = bytearray(img(CS, NEW, 12 * C.NROWS)); full[:12 * 27] = lst
-        full[12 * 27 + 9] = ms; full[12 * 28 + 9] = fl; full[12 * 29 + 9] = sg; pk[NEW] = bytes(full)
-    else:
-        pk[OLD] = bytes(lst)
-    ram, _ = G.call(0x181c9838, settings=st, pokes=pk, os_stub=True, segs=segs, allow_print=True, timeout=120)
-    return ram
-nopt = [img(SS, OLD + 12 * i + 8, 1)[0] for i in range(27)]
-for k in range(8):
-    rnd = random.Random(100 + k)
-    curs = [rnd.choice([0, 1, max(1, nopt[i]), rnd.randint(1, max(1, nopt[i])), 99, 255]) for i in range(27)]
-    ms, fl = rnd.choice([(0, 0), (1, 1), (5, 4), (6, 5), (3, 2), (99, 200), (2, 3), (4, 17)])
-    sg = [0, 1, 2, 3, 4, 5, 200, 4][k]
-    rs = run_apply(SS, OLD, curs, ms, fl, k, sg); rc = run_apply(CS, NEW, curs, ms, fl, k, sg)
-    S0 = rs[G.SETTINGS - G.RAM_LO: G.SETTINGS - G.RAM_LO + G.SETTINGS_SZ]
-    S1 = rc[G.SETTINGS - G.RAM_LO: G.SETTINGS - G.RAM_LO + G.SETTINGS_SZ]
-    dif = [i for i in range(G.SETTINGS_SZ) if S0[i] != S1[i] and i not in (0x800, 0x801, 0x802)]
-    check(not dif, f'apply case {k}: settings differ at {dif[:8]}')
-    NM, NL, NS = len(C.MINSHUT_OPTS), len(C.LOOK_OPTS), len(C.STRENGTH_OPTS)
-    want = tuple((v - 1) if 1 <= v <= nmax else 0 for v, nmax in ((ms, NM), (fl, NL), (sg, NS)))
-    got3 = (S1[0x800], S1[0x801], S1[0x802])
-    check(got3 == want, f'apply case {k}: new settings {got3} want {want}')
-    rep = (rc[INFO['cur_ms'] - G.RAM_LO], rc[INFO['cur_fl'] - G.RAM_LO], rc[INFO['cur_st'] - G.RAM_LO])
-    check(rep == tuple(v if 1 <= v <= nmax else 1 for v, nmax in ((ms, NM), (fl, NL), (sg, NS))), f'apply case {k}: cur repair {rep}')
-    st_cur = [rs[OLD + 12 * i + 9 - G.RAM_LO] for i in range(27)]; cf_cur = [rc[NEW + 12 * i + 9 - G.RAM_LO] for i in range(27)]
-    check(st_cur == cf_cur, f'apply case {k}: stock-row repairs differ')
-    check(G.rd(rs, G.RESULT, '>I') == G.rd(rc, G.RESULT, '>I'), f'apply case {k}: return value differs')
-print('3 apply: 8 random cases (valid + junk values)')
+# ---- 5
+if part(5):
+    G.IO_PAGES = []; cnt = 0
+    F5, F4, IM = C.FOCUS5, C.FOCUS4, C.IMG_CODES
+    def qcheck(kind, pk, table, mode, scene, mv, foc0=0, dist0=0):
+        global cnt
+        st = settings(0, focus=foc0, dist=dist0); st[121] = scene
+        outs, posts, r = quick(1, kind, mv, st, pk, mode); prev, dprev, np = foc0, eff(dist0), 0
+        for i, p in enumerate(mv):
+            tag = f'quick kind {pk} moves {mv[:i + 1]} from focus {foc0}/{dist0}'; o = outs[i]; v = table[p]; cnt += 1
+            if kind == 8: check(o[40] == v, f'{tag}: code {o[40]} want {v}'); np += 1
+            else:
+                code, dd = v & 15, v >> 4
+                check(o[83] == code and (not dd or o[C.SET_DIST] == dd), f'{tag}: focus {o[83]} dist {o[C.SET_DIST]} want {code}/{dd}')
+                changed = code != prev or (code == 2 and dd != dprev); np += changed
+                prev = code; dprev = dd or dprev
+            check(posts[i] == np, f'{tag}: {posts[i]} updates posted, want {np}')
+        s = sett(r); v = table[mv[-1]]
+        if kind == 8: check(s[40] == v, f'quick commit img {s[40]}')
+        elif mode != 1: check((s[83], s[C.SET_DIST] if v >> 4 else 0) == (v & 15, v >> 4), f'quick commit focus {s[83]}/{s[C.SET_DIST]}')
+    qcheck(8, 5, IM, 0, 0, list(range(1, 18)) + [17, 1, 17, 8, 7, 9])
+    up = list(range(1, 10))
+    qcheck(7, 6, F5, 0, 0, up + up[::-1]); qcheck(7, 15, F4, 1, 1, list(range(1, 9)) + list(range(8, 0, -1)))
+    for a in range(4, 9):
+        for b in range(4, 9): qcheck(7, 6, F5, 0, 0, [a, b], 2, a - 3)
+        qcheck(7, 6, F5, 0, 0, [a], 2, 0); qcheck(7, 6, F5, 0, 0, [a, 3, a, 9, a, 1], 0, 0)
+    for mv in ([1, 2], [2, 1], [1, 1]): qcheck(7, 16, [0, 0, 1], 1, 10, mv)
+    # opening position (the function that fills the popup struct; push + redraw calls return at once)
+    NOP = [(0x180b9db4, seg_at(SS, 0x180b9db4, 4).hex(), '1fce7000'), (0x180b9ef0, seg_at(SS, 0x180b9ef0, 4).hex(), '1fce7000')]
+    def qopen(cfw, fn, st, mode=0):
+        r, _ = G.call(fn, settings=st, pokes={MODE: bytes([mode])}, code=NOP, os_stub=True, segs=CS if cfw else SS, allow_print=True)
+        return rd(r, 0x18109f10, 16)
+    for img in IMGS:
+        a, b = (qopen(x, 0x181ab034, settings(0, img=img)) for x in (0, 1))
+        check(b[8] == b[9] == IMGPOS.get(img, 1) and b[0] == 5 and (img > 6 or a == b), f'quick IMG SET opens on {b[9]} for code {img}'); cnt += 1
+    for mode, sc, tab in ((0, 0, 0), (1, 1, 3)):
+        for foc in (0, 6, 1, 2, 3):
+            if tab == 3 and foc == 1: continue
+            for dist in range(0, 8):
+                st = settings(0, focus=foc, dist=dist); st[121] = sc; b = qopen(1, 0x181aac38, st, mode); a = qopen(0, 0x181aac38, st, mode)
+                check(b[8] == b[9] == want_focus(tab, foc, dist, 0) and a[0] == b[0] == (6 if tab == 0 else 15), f'quick FOCUS opens on {b[9]} for {foc}/{dist} (kind {b[0]})'); cnt += 1
+    # junk cursor at commit -> entry 1, like stock
+    for kind, pk, tb, bad in ((7, 6, F5, (0, 10, 200)), (8, 5, IM, (0, 18, 255))):
+        for p in bad:
+            pop = bytearray(seg_at(SS, 0x18109f10, 16)); pop[0], pop[9] = pk, p
+            r, _ = G.call(QCOMMIT[kind], settings=settings(0, img=9, focus=2, dist=3), pokes={0x18109f10: bytes(pop)}, code=NOP, os_stub=True, segs=CS, allow_print=True)
+            check(sett(r)[40 if kind == 8 else 83] == tb[1], f'quick commit with cursor {p}: {sett(r)[40]}, {sett(r)[83]}'); cnt += 1
+    print(f'5 quick: {cnt} positions / openings')
 
-# ---- 4 popup engine
-STATE = C.PINS['MENU_STATE'][0]
-def popup(segs, list_addr, row, cur, key):
-    """Menu key engine 0x180bf704(r4=key). It picks the list from state+48 and the count from state+62 when
-    state[1] != 1 (SETUP; init sets state[1] = 2). The image's own state bytes are used (the CFW image carries the
-    re-pointed list word and count); popup open = state+66 = 3, row = +64, popup cursor = +65."""
-    st = bytearray(img(segs, STATE, 0x44)); st[1] = 2; st[64] = row; st[65] = cur; st[66] = 3
-    assert struct.unpack_from('>I', st, 48)[0] == list_addr
-    pk = {0x1839597c: struct.pack('>I', STATE), STATE: bytes(st)}
-    ram, _ = G.call(0x180bf704, r4=key, pokes=pk, os_stub=True, segs=segs, allow_print=True, timeout=60)
-    return ram[STATE + 65 - G.RAM_LO]
-for segs, la, row, nn, tag in ((CS, NEW, 28, 5, 'MIN. SHUTTER'), (CS, NEW, 29, len(C.LOOK_OPTS), 'FILM LOOK'),
-                               (CS, NEW, 30, len(C.STRENGTH_OPTS), 'LOOK STRENGTH'),
-                               (CS, NEW, 16, 13, 'FNCTN (CFW)'), (SS, OLD, 16, 13, 'FNCTN (stock)')):
-    seqs = []
-    for start in (1, nn - 1, nn):
-        dn = popup(segs, la, row, start, 30); up = popup(segs, la, row, start, 29)
-        seqs.append((start, dn, up))
-        check(dn == min(start + 1, nn), f'{tag}: Down from {start} -> {dn}, want {min(start + 1, nn)}')
-        check(up == max(start - 1, 1), f'{tag}: Up from {start} -> {up}, want {max(start - 1, 1)}')
-    print(f'4 popup {tag:14} nopt={nn}: (start, down, up) {seqs}')
+# ---- 6
+if part(6):
+    G.IO_PAGES = []
+    # your camera's own adjust dump if you made one (never in the repo), else Ricoh's defaults + SLAUNCH7 values
+    dumps = sorted(glob.glob('../gx100/recovery/adj_dump_*/ADJROM.DAT'))
+    if dumps:
+        dump = open(dumps[-1], 'rb').read(); adj = bytearray(G.ADJ_SZ); adj[:len(dump)] = dump
+    else: adj = G.default_adj()
+    W892 = struct.unpack_from('>H', adj, 0x892)[0]; WORDS = {1: 1024, 2: 683, 3: 512, 4: W892, 5: 205}
+    lens = {}
+    RCODE, RL = A.asm('''
+    r1st:
+        li32 r1,#0x187C0900
+        st r4,@r1
+        jmp lr
+    r2nd:
+        li32 r1,#0x187C0904
+        st r4,@r1
+        jmp lr
+    ''', HELP + 0x200)
+    REC = [(a, seg_at(SS, a, 4).hex(), A.asm(f'bra {RL[t]:#x}', a)[0].hex()) for a, t in ((0x18085668, 'r1st'), (0x180855e4, 'r2nd'))] + \
+          [(a, seg_at(SS, a, 4).hex(), '1fce7000') for a in (0x180855b8, 0x18081ad8)]
+    def word(segs, fn, dist, mode, scene=0, a=adj, seq=None):
+        st = settings(0, focus=2, dist=dist)
+        r, _ = G.call(0, seq=seq or [(fn, {})], adj=bytearray(a), settings=st, segs=segs, os_stub=True, allow_print=True, pokes={0x1843fd70: bytes([mode]), 0x1843fd89: bytes([scene])})
+        return G.rd(r, G.SEQ_RESULTS, '>i')
+    for dist in list(range(0, 8)) + [255]:
+        w = WORDS[eff(dist)]
+        got = word(CS, 0x1822660c, dist, 2); check(got == w, f'snap word getter, distance {dist}: {got} want {w}')
+        ref = word(SS, 0, 0, 2, seq=[(0x180801bc, {4: w})])                                       # stock distance -> lens position
+        got = word(CS, 0x18083960, dist, 2); check(got == ref, f'capture lens target, distance {dist}: {got} want {ref}'); lens[eff(dist)] = got
+        # 0x18081ed4 (apply on mode start): record what it hands to the focus driver; the driver itself is not run
+        r = []
+        for segs, ds in ((SS, None), (CS, dist)):
+            a2 = bytearray(adj)
+            if ds is None: struct.pack_into('>H', a2, 0x892, w)                                # stock carrying that word itself
+            x, _ = G.call(0x18081ed4, adj=a2, settings=settings(0, focus=2, dist=ds or 0), segs=segs, os_stub=True, allow_print=True,
+                          pokes={0x1843fd70: b'\x02', HELP + 0x200: RCODE}, code=REC)
+            r.append((G.rd(x, 0x187C0900, '>i'), G.rd(x, 0x187C0904, '>i')))
+        check(r[0] == r[1] == (w, ref), f'apply 0x18081ed4 distance {dist}: CFW {r[1]} stock {r[0]} want {(w, ref)}')
+    for mode in (0, 1, 3, 4, 6):
+        for sc in (0, 3, 4):
+            for fn in (0x1822660c, 0x18083960):
+                a, b = word(SS, fn, 1, mode, sc), word(CS, fn, 1, mode, sc); check(a == b, f'{fn:#x} mode {mode} scene {sc}: {b} stock {a}')
+    check(len(set(lens.values())) == 5 or lens[1] != lens[5], f'lens positions {lens}')
+    print(f'6 snap: words {WORDS}, lens targets {lens}; other focus modes == stock')
 
-# ---- 5 minshut on the built image
-def lotv(segs, s, z, flag):
-    st = bytearray(G.SETTINGS_SZ); st[0x800] = s
-    ram, _ = G.call(0, os_stub=True, settings=st, segs=segs, pokes={0x1845642a: bytes([z]), 0x18456428: bytes([flag, 0])},
-                    seq=[(0x18245f8c, {}), (0x18245bac, {4: 0})])
-    return ram
-for flag in (0, 1):
-    for z in (0, 8, 16, 18):
-        for s in (0, 5, 255):
-            a, b = lotv(SS, s, z, flag), lotv(CS, s, z, flag)
-            check(not ramdiff(a, b), f'minshut Auto s={s} z={z} f={flag}: RAM differs')
-        for s, tv in zip((1, 2, 3, 4), C.TV):
-            r = lotv(CS, s, z, flag)
-            got = (G.rd(r, G.ADJ + 128, 'B'), G.rd(r, G.ADJ + 129, 'B'), G.rd(r, 0x18455e76, '>h'))
-            check(got == (tv,) * 3, f'minshut s={s} z={z} f={flag}: {got}')
-# stock rows: every row, a few cursor values, both keys -> CFW == stock
-eq = 0
-for row in range(1, 28):
-    nn = img(SS, OLD + 12 * (row - 1) + 8, 1)[0]
-    for start in sorted({1, max(1, nn - 1), max(1, nn)}):
-        for key in (29, 30):
-            a, b = popup(SS, OLD, row, start, key), popup(CS, NEW, row, start, key)
-            check(a == b, f'popup row {row} start {start} key {key}: stock {a} CFW {b}'); eq += 1
-print(f'4 popup stock rows 1..27: {eq} key presses, CFW == stock')
-def rownav(segs, row, key):
-    st = bytearray(img(segs, STATE, 0x44)); st[1] = 2; st[64] = row; st[63] = (row - 1) // 5 + 1; st[65] = 0; st[66] = 2
-    ram, _ = G.call(0x180bf704, r4=key, pokes={0x1839597c: struct.pack('>I', STATE), STATE: bytes(st)},
-                    os_stub=True, segs=segs, allow_print=True, timeout=60)
-    return ram[STATE + 64 - G.RAM_LO], ram[STATE + 63 - G.RAM_LO]
-nav_c = {r: rownav(CS, r, 30) for r in (26, 27, 28, 29, 30)}; nav_s = {r: rownav(SS, r, 30) for r in (26, 27)}
-check(nav_s[27] == (1, 1), f'stock Down from row 27 -> {nav_s[27]} (expected wrap to row 1, page 1)')
-check(nav_c[27] == (28, 6) and nav_c[28] == (29, 6) and nav_c[29] == (30, 6) and nav_c[30] == (1, 1), f'CFW Down rows 27..30 -> {nav_c}')
-check(nav_c[26] == nav_s[26], 'Down from 26 differs')
-up_c = rownav(CS, 1, 29); up_s = rownav(SS, 1, 29)
-check(up_c == up_s, f'Up from row 1: CFW {up_c} != stock {up_s}')   # stock: focus goes to the tab bar (0x180bf988), no wrap
-print(f'4 rows: CFW Down 27->{nav_c[27]} 28->{nav_c[28]} 29->{nav_c[29]} 30->{nav_c[30]} (row, page); stock 27->{nav_s[27]}; Up from 1: CFW {up_c}, stock {up_s}')
-print('5 minshut: Auto == stock, 1..4 exact, both copy paths, 4 zooms')
+# ---- 7
+if part(7):
+    # the whole routine 0x1817fff0 ends in flash / OS work that cannot run here: enter it at its IMG SET block 0x181802b4
+    # with the same stack frame, and let its last four calls return at once (same for stock and CFW)
+    TR = A.asm('addi sp,#-8\npush r8\npush lr\nbra 0x181802b4', HELP + 0x300)[0]
+    STOPS = [(a, seg_at(SS, a, 4).hex(), '1fce7000') for a in (0x181c8a38, 0x18179c98, 0x1817db90, 0x1817f2a0)]
+    def dflt(segs):
+        st = settings(0, img=9, focus=2, ms=3, sg=2, dist=1); st[0x801] = 5
+        G.IO_PAGES = list(COMMIT_IO)
+        r, _ = G.call(HELP + 0x300, settings=st, segs=segs, os_stub=True, allow_print=True, code=STOPS, pokes={HELP + 0x300: TR}, timeout=20); return r
+    a, b = dflt(SS), dflt(CS); sa, sb = bytearray(sett(a)), sett(b); sa[0x800] = sa[0x803] = 0
+    check(bytes(sa) == sb and sb[40] == 1 and sb[0x801] == 5, f'defaults: {[hex(i) for i in range(4096) if sa[i] != sb[i]][:8]}')
+    d = ramdiff(a, b, [(SET + 0x800, SET + 0x804)]); check(not d, f'defaults: other RAM {d[:6]}')
+    print('7 defaults: min shutter, distance reset with IMG SET; rest as stock')
 
-print(f'\n{n} checks, {fails} FAIL', 'ALL PASS' if not fails else '')
-sys.exit(1 if fails else 0)
+# ---- 8
+if part(8):
+    G.IO_PAGES = []
+    def lotv(a):
+        cfw, s, z, flag = a; st = bytearray(G.SETTINGS_SZ); st[0x800] = s
+        r, _ = G.call(0, os_stub=True, settings=st, segs=CS if cfw else SS, pokes={0x1845642a: bytes([z]), 0x18456428: bytes([flag, 0])}, seq=[(0x18245f8c, {}), (0x18245bac, {4: 0})])
+        return r
+    for flag in (0, 1):
+        for z in (0, 8, 16, 18):
+            r = pmap(lotv, [(c, s, z, flag) for s in (0, 5, 255) for c in (0, 1)] + [(1, s, z, flag) for s in (1, 2, 3, 4)])
+            for i in range(3): check(not ramdiff(r[2 * i], r[2 * i + 1]), f'minshut AUTO case {i} z={z} f={flag}: RAM differs')
+            for tv, x in zip(C.TV, r[6:]):
+                got = (G.rd(x, G.ADJ + 128, 'B'), G.rd(x, G.ADJ + 129, 'B'), G.rd(x, 0x18455e76, '>h')); check(got == (tv,) * 3, f'minshut z={z} f={flag}: {got}')
+    print('8 minshut: AUTO == stock, 1..4 exact, both copy paths, 4 zooms')
+check.done()

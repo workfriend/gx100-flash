@@ -116,10 +116,10 @@ prepared and would need its own review.
 
 ## 2. Flash the CFW
 
-The CFW exists: `gx100/cfw/build/SLAUNCH3` (build it with `python3 patch.py gx100-151.zip`; sha256 in `cfw/build/SHA256SUMS`, firmware checksum 0x4d1e244f).
-**This is the second build. The first (sha256 1a5dbe7c…) was flashed on 2026-12-30 and hung in shooting mode; the cause
-and fix are in NOTES.md, "The hang". The second was flashed on 2026-12-30 and works.** It adds SETUP rows MIN. SHUTTER, FILM LOOK (Off + 8
-looks) and LOOK STRENGTH (FULL / HIGH / MEDIUM / LOW). What has been checked on the camera is listed in NOTES.md, "RESUME HERE".
+The CFW: `gx100/cfw/build/SLAUNCH3` (build it with `python3 patch.py gx100-151.zip`; sha256 in
+`cfw/build/SHA256SUMS`, firmware checksum 0x4d263ba3). **This is release 2.0: emulator-tested, not yet on a camera.**
+Earlier builds that did reach the camera, and what they did, are in NOTES.md. It adds film looks in IMG SET, five snap
+distances in FOCUS and MIN. SHUTTER at the bottom of the shooting menus.
 
 **The card gets the CFW `SLAUNCH3` ALONE — no SLAUNCH7.** A lone MAIN file is accepted **[proven, static +
 emulated 2026-12-30: `tools/gx100_cfw_accept.py`, log `results/sectionfix_accept_2026-12-30.txt`, 24 checks ALL PASS]**:
@@ -133,7 +133,7 @@ deliberately left off.
    from §1, which the scanner would otherwise find and run as well.
 2. Copy **only** `gx100/cfw/build/SLAUNCH3` to the card root. Verify the copy on the card:
    `shasum -a 256 /Volumes/<card>/SLAUNCH3` ==
-   1d0a36dd948474bde6dd0e36c70391f5af3343c6165fc0cb11a6582ce274e5cd. If it starts 1a5dbe7c it is the build that hangs: stop.
+   2e56305d34adc01945fd72b5d4da0f33a21efa04bd32b32b100f2e5a51275e4c.
    Eject properly.
 3. Camera off, mode dial to **Movie**, hold **Mode** (▲ on the four-way pad) + press **Playback** for a few
    seconds, then follow the LCD. **[Ricoh]**
@@ -151,21 +151,14 @@ the card was not formatted in the camera.
    from stock. Note BKUP/MONI/ADJD are unchanged from the figures taken in §1.
    **Then turn it on in a still mode.** Live view must appear and the buttons must work: this is where the first build hung.
    If it hangs: pull the battery and reflash stock (§3); the updater still worked last time.
-2. **SETUP page 6** shows MIN. SHUTTER, FILM LOOK and LOOK STRENGTH. (Page 6 is now full at 30 rows.)
-3. **Stock-equivalent shot first:** FILM LOOK = OFF, MIN. SHUTTER = AUTO, LOOK STRENGTH anything (it is ignored
-   while FILM LOOK is OFF). Take a JPEG of a colour scene — it must look like a stock shot. This is the "CFW does
-   nothing unless asked" case the emulator proves whole-RAM-identical to stock; if it is wrong, stop and reflash
-   stock (§3).
-4. **One look:** FILM LOOK = VELVIA50 at FULL. Live view should change as well as the JPEG. Then LOW on the same
-   scene: visibly weaker. Then TRI-X400 at LOW: must still be **monochrome** (that was the B&W-mask bug).
-5. **Mono interaction:** IMG SET = B&W with a look set — Ricoh's mono wins, the look is ignored. Expected, not a
-   fault.
-6. **One shutter limit:** MIN. SHUTTER = 1/250 (the s250 setting), AUTO ISO, dim scene; compare EXIF shutter/ISO
-   with the same scene at AUTO. NOT PROVEN on the GX100 that this moves the ISO-raise point (NOTES, "Min. Shutter
-   on the GX100"), so a no-change result is a finding, not a failure.
-7. **Power-cycle** and confirm all three settings persisted (they live in the settings block at +0x800/+0x801/
-   +0x802).
-8. Also worth one frame each: RAW+JPEG save still works, playback of the new shots, and a card format in camera.
+2. **Shooting menu, last page:** MIN. SHUTTER is the last row. Right on it opens its list. Where RESTORE DEFAULTS sits
+   above it, Right asks for confirmation: answer No.
+3. **Stock-equivalent shot first:** IMG SET = NORMAL, MIN. SHUTTER = AUTO. A JPEG of a colour scene must look like a
+   stock shot. If it does not, stop and reflash stock (§3).
+4. **One look:** IMG SET = VELVIA50. Live view should change as well as the JPEG. Then TRI-X400: monochrome.
+5. **Snap:** one shot at each distance of the same scene.
+6. **Power-cycle** and confirm the look, the distance and MIN. SHUTTER persisted.
+7. Also worth one frame each: RAW+JPEG save, playback of the new shots, and a card format in camera.
 
 Header: the CFW SLAUNCH3 differs from stock in the checksum **and in one segment-size field**: section 4 (0x180aac00)
 grows from 0x10 to 0x2400 to span slots 4..12 (header bytes 0x7a-0x7b plus the checksum 0x16d-0x16f). Every file offset and the file length are
@@ -215,5 +208,5 @@ but Ricoh's file leaves both fields 0, so that compare is skipped: flashing 1.51
 | `../tools/gx100_adjbackup.py` | builder, asserts no V/W / commit / load / UEEF1, header = stock |
 | `../tools/gx100_check_adjdump.py` | dump validator, `--selftest` |
 | `../tools/gx100_recovery_emu.py` | emulator proofs (§0, §1a) |
-| `cfw/build/SLAUNCH3` | sha256 1d0a36dd…e5cd (`cfw/build/SHA256SUMS`); fw checksum 0x4d1e244f (emulated MATCH). 1a5dbe7c… = first build, HANGS in shooting mode, never flash |
+| `cfw/build/SLAUNCH3` | sha256 2e56305d…5e4c (`cfw/build/SHA256SUMS`); fw checksum 0x4d263ba3. 1a5dbe7c… = first build, HANGS in shooting mode, never flash |
 | `../tools/gx100_cfw_accept.py` | §2 proofs: the CFW is accepted with no SLAUNCH7 (`results/sectionfix_accept_2026-12-30.txt`) |

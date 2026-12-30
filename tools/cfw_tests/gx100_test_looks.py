@@ -9,9 +9,11 @@ Helpers at 0x187C0000 (emulator RAM only) poke bytes / fill IO between develops 
 
 Checks: [code] objdump decode; [fit] curve error; [off] Off == stock (whole RAM + all IO pages); [ident] identity
 look == stock flush; [look] each look's registers exact; [switch] look-only changes, look->Off, mono; [skip] second
-develop skips (poison test) like stock; [str] LOOK STRENGTH (settings+0x802) exact per look x strength x table,
-strength-only changes re-send, identity looks stay == stock at every strength; [ram] look runs change RAM only in own slots / patch sites / stack; [mut]
-mutations are caught."""
+develop skips (poison test) like stock; [str] a leftover LOOK STRENGTH byte (+0x802) changes nothing;
+[ram] look runs change RAM only in own slots / patch sites / stack; [mut]
+mutations are caught.
+2026-12-30: a look is IMG SET code 7 + k (settings+40). In run(): look = k sets the byte to 7 + k, look = 0 uses img.
+[code8] proves that stock develop treats every look code (and junk) exactly like NORMAL."""
 import os, sys, struct, itertools, concurrent.futures as cf
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import gx100_emu as G, gx100_dev_emu as D, gx100_cfw_looks as F, gx100_looks as LK, m32asm as A
@@ -57,12 +59,13 @@ class Build:
         self.slots = {l: b for l, b in self.segs if l in F.SLOTS}
 STOCK = None
 
-def run(build, img=1, levels=(3, 3, 3, 3, 3, 3), mono=0, look=0, steps=('dev',), cache_ff=False, strength=0):
+def run(build, img=1, levels=(3, 3, 3, 3, 3, 3), mono=0, look=0, steps=('dev',), cache_ff=False, strength=0, scene=0, extra=None):
     G.IO_PAGES = list(D.DEV_IO)
-    st = bytearray(G.SETTINGS_SZ); st[40] = img; st[41:47] = bytes(levels); st[0x801] = look; st[0x802] = strength
+    st = bytearray(G.SETTINGS_SZ); st[40] = (7 + look if look else img); st[41:47] = bytes(levels); st[0x801] = 3; st[0x802] = strength   # +0x801 is retired: must not matter
     sb = bytearray(0x800); sb[34] = mono
     pokes = dict(D.BASE_POKES); pokes[STRUCT] = bytes(sb); pokes[HELP] = HCODE
     if cache_ff: pokes.update({0x182dbc64: b'\xff', 0x182dbc5e: b'\xff\xff'})
+    st[121] = scene; pokes.update(extra or {})
     seq = []
     for s in steps:
         if s == 'dev': seq.append((DEV, {4: STRUCT}))
@@ -71,7 +74,8 @@ def run(build, img=1, levels=(3, 3, 3, 3, 3, 3), mono=0, look=0, steps=('dev',),
             seq.append((HL['fill'], {4: 0xF0340000 + COL_HW, 5: 13, 6: POISON}))
         else:
             k, v = s
-            addr = {'look': SET + 0x801, 'str': SET + 0x802, 'img': SET + 40, 'mono': STRUCT + 34}[k]
+            addr = {'look': SET + 40, 'str': SET + 0x802, 'img': SET + 40, 'mono': STRUCT + 34}[k]
+            if k == 'look': v = 7 + v if v else 1
             seq.append((HL['pokeb'], {4: addr, 5: v}))
     code = list(D.STOP_AFTER_PARAMS) + (list(build.patches) if build and not getattr(build, 'prepatched', False) else [])
     ram, io = G.call(0, seq=seq, settings=st, pokes=pokes, code=code, os_stub=True,
@@ -148,9 +152,10 @@ def suite(B, tag='', quick=False):
     # ---- [off] Off == stock: whole RAM + IO, 1 and 2 develops, both cache states
     cases = []
     imgs = [(i, (3,) * 6) for i in range(7)] + [(4, (1, 5, 2, 3, 3, 3)), (5, (3, 3, 3, 5, 1, 4))]
-    for (img, lv), mono, lk, cff, steps in itertools.product(imgs if not quick else imgs[:3], (0, 1, 2),
-                                                             (0, NL + 1, 255) if not quick else (0, 255),
+    for (img, lv), mono, lk, cff, steps in itertools.product(imgs if not quick else imgs[:3], (0, 1, 2) if not quick else (0,),
+                                                             (0, NL + 1, 248) if not quick else (0, 248),
                                                              (False, True), (('dev',), ('dev', 'dev'))):
+        if lk and img != 1: continue                      # a junk code replaces img: one row is enough
         cases.append(dict(img=img, levels=lv, mono=mono, look=lk, cache_ff=cff, steps=steps))
     def off_case(c):
         r0, p0 = run(None, **c); r1, p1 = run(B, **c)
@@ -165,7 +170,7 @@ def suite(B, tag='', quick=False):
     # ---- [look] each look, Normal and Hard (different table), cache boot and 0xFF
     def look_case(a):
         k, img, cff = a
-        r0, p0 = run(None, img=img, look=k, cache_ff=cff); r1, p1 = run(B, img=img, look=k, cache_ff=cff)   # stock ignores settings+0x801
+        r0, p0 = run(None, img=img, look=k, cache_ff=cff); r1, p1 = run(B, img=img, look=k, cache_ff=cff)   # stock: unknown code = NORMAL
         idx = table_index(lut(p0))
         el = expect_lut(k, idx, CUR)
         w0 = col(p0)[:4]
@@ -177,7 +182,7 @@ def suite(B, tag='', quick=False):
         d = ram_diff(r0, r1, excluded(B) + [STACK_WIN])
         return a, idx, lut(p1) == el, col(p1) == ec, dmax, others, d
     ks = range(1, NL + 1) if not quick else sorted({L(1), L(6), L(12)})
-    for a, idx, lok, cok, dmax, others, d in pool.map(look_case, [(k, img, cff) for k in ks for img in (1, 0) for cff in (False, True)]):
+    for a, idx, lok, cok, dmax, others, d in pool.map(look_case, [(k, 1, cff) for k in ks for cff in (False, True)]):
         check(lok and cok and dmax <= 1 and others and not d,
               f'[look]{tag} look {a[0]:2} img {a[1]} cacheFF {a[2]}: table {idx}, LUT exact {lok}, colour exact {cok}, '
               f'max|LUT-exact map| {dmax}, other regs == stock {others}, RAM outside own space {[hex(x) for x in d[:4]]}', quiet=quick)
@@ -187,15 +192,16 @@ def suite(B, tag='', quick=False):
     a, b2, c3, d4, e5, f6, g7, h9, k11 = (L(x) for x in (3, 9, 5, 7, 2, 4, 6, 9, 11))
     if b2 == a: b2 = a % NL + 1                          # a look change must change the look
     seqs = [
-        (f'look {a} -> {b2} (only settings+0x801 changes)', dict(look=a, steps=('dev', ('look', b2), 'dev')), ('look', b2)),
+        (f'look {a} -> {b2} (only settings+40 changes)', dict(look=a, steps=('dev', ('look', b2), 'dev')), ('look', b2)),
         (f'look {h9} -> Off', dict(look=h9, steps=('dev', ('look', 0), 'dev')), ('stock',)),
         (f'Off -> {c3} -> Off', dict(look=0, steps=('dev', ('look', c3), 'dev', ('look', 0), 'dev')), ('stock',)),
         (f'look {d4} -> 200 (invalid = Off)', dict(look=d4, steps=('dev', ('look', 200), 'dev')), ('stock',)),
-        (f'look {e5}, B&W (img 3, struct+34 1)', dict(look=e5, img=3, mono=1), ('mono', dict(img=3, mono=1))),
-        (f'look {e5}, SEPIA (img 6, struct+34 2)', dict(look=e5, img=6, mono=2), ('mono', dict(img=6, mono=2))),
-        (f'look {f6}: Normal -> B&W -> Normal', dict(look=f6, steps=('dev', ('img', 3), ('mono', 1), 'dev', ('img', 1), ('mono', 0), 'dev')), ('look', f6)),
-        (f'look {f6}: Normal -> B&W (look stays set)', dict(look=f6, steps=('dev', ('img', 3), ('mono', 1), 'dev')), ('mono', dict(img=3, mono=1))),
-        (f'look {k11} then Hard (contrast change)', dict(look=k11, steps=('dev', ('img', 0), 'dev')), ('lookimg', k11, 0)),
+        (f'look {e5} -> B&W', dict(look=e5, steps=('dev', ('img', 3), ('mono', 1), 'dev')), ('mono', dict(img=3, mono=1))),
+        (f'look {e5} -> SEPIA', dict(look=e5, steps=('dev', ('img', 6), ('mono', 2), 'dev')), ('mono', dict(img=6, mono=2))),
+        (f'look {f6} -> B&W -> look {f6}', dict(look=f6, steps=('dev', ('img', 3), ('mono', 1), 'dev', ('look', f6), ('mono', 0), 'dev')), ('look', f6)),
+        (f'look {k11} -> Hard', dict(look=k11, steps=('dev', ('img', 0), 'dev')), ('mono', dict(img=0))),
+        (f'Hard -> look {k11}', dict(img=0, steps=('dev', ('look', k11), 'dev')), ('look', k11)),
+        (f'Setting 1 (levels 1..) -> look {k11}', dict(img=4, levels=(1, 5, 2, 3, 3, 3), steps=('dev', ('look', k11), 'dev')), ('look', k11)),
     ]
     for name, kw, want in seqs:
         r1, p1 = run(B, **kw)
@@ -208,6 +214,11 @@ def suite(B, tag='', quick=False):
             ref = p0 if want[0] == 'stock' else run(None, **want[1])[1]
             ok = all(ref[p] == p1[p] for p in ref)
         check(ok, f'[switch]{tag} {name}: hardware == {want[0]} {want[1] if len(want) > 1 else ""}')
+    # ---- [scene] the style getter answers NORMAL in scene modes 1..6: a look code must not reach the hardware there
+    for sc in (1, 2, 3, 4, 5, 6) if not quick else (1,):
+        ex = {0x183b07bc: b'\x01'}
+        rs, ps = run(None, look=a, scene=sc, extra=ex); r1, p1 = run(B, look=a, scene=sc, extra=ex)
+        check(all(ps[p] == p1[p] for p in ps), f'[scene]{tag} look {a} with scene {sc}: hardware == stock')
     # ---- [skip] second develop: poison the LUT/colour regs in between; skipped writers leave the poison
     for name, kw, b in (('stock', dict(), None), ('CFW Off', dict(), B), (f'CFW look {g7}', dict(look=g7), B)):
         r1, p1 = run(b, steps=('dev', 'poison', 'dev'), **kw)
@@ -226,41 +237,17 @@ def suite(B, tag='', quick=False):
     d = ram_diff(rr, r1, excluded(B) + [STACK_WIN])
     io_ok = all(pr[p] == p1[p] for p in pr)
     check(t_ok and not d and io_ok, f'[ram]{tag} look {x13} -> {y1} -> Off: stock tables intact {t_ok}; RAM vs stock (same steps) outside own space {[hex(x) for x in d[:6]]}; final IO == stock {io_ok}')
-    # ---- [str] LOOK STRENGTH: exact model per look x strength x table; strength-only change re-sends; skip still works
-    def str_case(a):
-        k, g, img = a
-        r0, p0 = run(None, img=img, look=k, strength=g); r1, p1 = run(B, img=img, look=k, strength=g)   # same settings both sides
-        idx = table_index(lut(p0)); w = F.weight(g)
-        el = bytes(F.interp_w(CUR[k - 1], b, w) for b in TABLES[idx])
-        ec = F.blend_colour(LOOKC[k - 1], col(p0), w, F.blend_mask(B.sel[k - 1][0]))
-        cw = struct.unpack('>13I', col(p1))
-        mono_ok = F.blend_mask(B.sel[k - 1][0]) != F.MASK_MONO or all(cw[i] & 0x7ff == 0 for i in (2, 3, 5, 6, 8, 9))
-        others = all(p0[p] == p1[p] for p in p0 if p != 0xF0340000)
-        d = ram_diff(r0, r1, excluded(B) + [STACK_WIN])
-        return a, idx, lut(p1) == el, col(p1) == ec and mono_ok, others, d
-    sk = range(1, NL + 1) if not quick else sorted({L(1), L(6)})
-    for a, idx, lok, cok, others, d in pool.map(str_case, [(k, g, img) for k in sk for g in (1, 2, 3, 9) for img in (1, 0)]):
-        check(lok and cok and others and not d, f'[str]{tag} look {a[0]:2} strength {a[1]} img {a[2]}: table {idx}, LUT == model {lok}, '
-              f'colour == model (B&W: Cb/Cr words 0) {cok}, other pages == stock {others}, RAM outside own space {[hex(x) for x in d[:4]]}', quiet=quick)
-    sx = L(4)
-    for g in (1, 3):
-        rr, pr = run(B, look=sx, strength=g)
-        r1, p1 = run(B, look=sx, steps=('dev', ('str', g), 'dev'))
-        check(all(pr[p] == p1[p] for p in pr), f'[str]{tag} look {sx}: FULL -> strength {g} (only settings+0x802 changes) == direct strength {g}')
-        r1, p1 = run(B, look=sx, strength=g, steps=('dev', ('str', 0), 'dev'))
-        r2, p2 = run(B, look=sx)
-        check(all(p2[p] == p1[p] for p in p2), f'[str]{tag} look {sx}: strength {g} -> FULL == direct FULL')
-        r1, p1 = run(B, look=sx, strength=g, steps=('dev', 'poison', 'dev'))
-        poisoned = lut(p1) == struct.pack('>I', POISON) * 1024 and col(p1) == struct.pack('>I', POISON) * 13
-        check(poisoned, f'[str]{tag} look {sx} strength {g}: 2nd develop skipped (poison kept) {poisoned}')
-    r1, p1 = run(B, look=0, strength=2); 
-    check(all(p0[p] == p1[p] for p in p0), f'[str]{tag} Off + strength 2: hardware == stock')
+    # ---- [str] LOOK STRENGTH is gone: whatever an older build left at settings+0x802, a look is full strength
+    sx = L(4); _, pf = run(B, look=sx)
+    for g in (1, 2, 3, 9):
+        _, p1 = run(B, look=sx, strength=g)
+        check(all(p1[p] == pf[p] for p in pf), f'[str]{tag} look {sx}: leftover strength byte {g} == full strength', quiet=quick)
     pool.shutdown()
     return FAILS[0] - f0
 
 def main():
-    names = list(F.TRIAL) if '--trial' in sys.argv else None
-    emit(f'build: ' + (f'TRIAL looks {names}' if names else 'all 16 looks'))
+    names = [n for n, _, _ in LK.L.LOOKS] if '--all16' in sys.argv else list(F.TRIAL)
+    emit(f'build: ' + (f'TRIAL looks {names}' if names else 'all looks (16 shared, no Ricoh-style)'))
     # [code] decode check
     B = Build(names=names)
     if '--built' in sys.argv:
@@ -286,22 +273,23 @@ def main():
         assert max(q) <= 300 and max(F.interp(q, v) for v in range(256)) <= 255
     qi, ei = F.fit(bytes(range(256)))
     check(worst <= 1 and ei == 0, f'[fit] 33-point curves: max |interp - exact map| = {worst} over {len(B.sel)} looks x 256; identity exact {ei == 0}')
+    # [code8] stock firmware: every look code and junk codes develop exactly like NORMAL
+    rn, pn = run(None, img=1)
+    for c in list(range(7, 26)) + [127, 255]:
+        r1, p1 = run(None, img=c); d = [a for a in ram_diff(rn, r1, []) if a != SET + 40]
+        check(all(pn[p] == p1[p] for p in pn) and all(r1[a - G.RAM_LO] == c for a in d), f'[code8] stock develop with IMG SET code {c}: hardware == NORMAL, RAM differs only in copies of the code byte {[hex(x) for x in d[:4]]}', quiet=True)
     # [ident] identity looks == stock flush
     BI = Build(identity=True, names=names)
     for k in sorted({1, len(B.sel)}):
-        for img in (1, 0, 2):
+        for img in (1,):
             r0, p0 = run(None, img=img, look=k); r1, p1 = run(BI, img=img, look=k)   # same settings both sides
             d = ram_diff(r0, r1, excluded(BI) + [STACK_WIN])
             check(all(p0[p] == p1[p] for p in p0) and not d, f'[ident] identity look {k} img {img}: all IO == stock, RAM outside own space/stack {[hex(x) for x in d[:4]]}')
-            for g in (1, 2, 3):                   # blend of identity with stock = stock: checks the blend arithmetic
-                r2, p2 = run(BI, img=img, look=k, strength=g); r3, _ = run(None, img=img, look=k, strength=g)
-                d = ram_diff(r3, r2, excluded(BI) + [STACK_WIN])
-                check(all(p0[p] == p2[p] for p in p0) and not d, f'[ident] identity look {k} img {img} strength {g}: all IO == stock, RAM {[hex(x) for x in d[:4]]}')
     suite(B)
     # [mut] mutations must be caught
     emit('--- mutations (each must produce failures) ---')
-    for name, kw in (('tone cache address +1 (0x182dbc65)', dict(cache=0x182dbc65)), ('look byte at settings+0x800', dict(set_off=0x800)),
-                     ('strength byte at settings+0x803', dict(str_off=0x803))):
+    for name, kw in (('tone cache address +1 (0x182dbc65)', dict(cache=0x182dbc65)), ('look codes start at 9 instead of 8', dict(style_base=9)),
+                     ('strength byte read again (+0x802)', dict(str_off=0x802))):
         f_before, n_before, log_before = FAILS[0], N[0], len(LOG)
         MUTE[0] = True
         k = suite(Build(names=names, **kw), tag=' MUT', quick=True)

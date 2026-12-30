@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Audit every address the built GX100 CFW uses against the stock GX100 1.51 image (run from m32r-cam/work).
-Static address audit of a built GX100 CFW.
+GX100 port of tools/cfw_tests/audit_refs.py (GX200).
 
   python3 -I ../tools/cfw_tests/gx100_audit_refs.py [../gx100/cfw/build/SLAUNCH3]
 
@@ -11,14 +11,19 @@ the built file's diff exactly.
   1. layout: every slot object inside a slot body (slot+0x10..slot+0x400), no overlaps, grown segments overlap no
      segment/bss, no stock code reference or pointer-table word into the slot space (re-derived from the image).
   2. patch sites: old bytes == stock; code sites shown stock -> CFW (both must decode), data sites as words.
-  3. every absolute address used by CFW code (seth/or3/add3 pairs, ld/st displacements, ld24, branch targets) and
-     every pointer word in CFW data is INTERNAL (inside an allocated slot object), SITE (a new-list cur byte, item+9),
-     INHERITED (pointer word of the 27 stock items copied unchanged into the moved list) or PINNED (in a PINS table,
-     shown with the stock instructions that use the same address). Hook branch targets must be generator entry points.
-     The 85 re-pointed seth/or3 pairs: new = new_list + (old - 0x18109cc4), old = item+9 of a stock row.
+  3. 3a: an independent scan of the stock code (constants()) and image words finds EVERY reference into the five moved
+     lists, the three position tables and the replaced option arrays; each must be re-pointed to the same offset in the
+     new object (decoded from the built bytes), or be one of the four arrays of the unreferenced leftover menu set.
+     3b/3c: every absolute address used by CFW code (seth/or3/add3 pairs, ld/st displacements, ld24, branch targets) and
+     every pointer word in CFW data is INTERNAL (inside an allocated slot object), INHERITED (a label / option pointer
+     copied from the stock rows or option arrays) or PINNED (PINS table or a stub's return address, shown with the stock
+     instructions that use the same address). Hook branch targets must be generator entry points.
+     3d: the row table (curtab) points at the cur bytes of the MIN. SHUTTER rows of the lists the menu state names.
      Unpinned addresses FAIL; pins that nothing uses (stale) FAIL.
   4. settings bytes owned by the CFW vs the stock max settings offset (register-tracked, tools/ptruse.py) and the
      block size read from the image (*0x1806cf98).
+  5. contamination: no GX200 address constant (0x20000000..0x20800000) in CFW code/data/patches; no address named in
+     gx200/NOTES.md used by the CFW.
 Exit status 0 only if all sections pass.
 """
 import os, re, sys, struct, subprocess, tempfile, collections, bisect, pickle
@@ -32,7 +37,7 @@ OBJDUMP = os.path.join(TOOLS, 'bin', 'm32r-objdump')
 STOCK = 'fw/gx100_3.bin'
 CFW = sys.argv[1] if len(sys.argv) > 1 else '../gx100/cfw/build/SLAUNCH3'
 RAM = (0x18000000, 0x18800000)
-OLD_LIST = F.PINS['SETUP_LIST'][0]
+G200 = (0x20000000, 0x20800000)
 STATE = F.PINS['MENU_STATE'][0]
 NOWRITE = re.compile(r'(st|sth|stb|cmp|cmpi|cmpu|cmpui|b\w*|jmp|jl|push|nop|trap|rte|mvtc|mvtachi|mvtaclo)$')
 DATAISH = re.compile(r'\*unknown\*|setpsw|clrpsw|lock |unlock |mvtc |mulwu1|machi|mulwhi')
@@ -100,23 +105,32 @@ def main():
     looks = has_looks(cfw)
     P, SEG, INFO = F.patches(with_looks=looks)
     PINS = {a: f'gx100_cfw.{k}: {ev}' for k, (a, ev) in F.PINS.items()}
-    entries = {INFO['minshut']: 'minshut stub', INFO['init']: 'init stub', INFO['apply']: 'apply stub'}
-    code_ranges = [(F.body(F.SLOT_CODE)[0], F.body(F.SLOT_CODE)[1])]
-    data_sites = {STATE + 48, STATE + 62}
+    entries = {INFO['minshut']: 'minshut stub'}
+    entries.update({a: f'rows:{k}' for k, a in INFO['rows'].items() if re.match(r'(init|commit)\d|defaults', k)})
+    entries.update({a: f'opts:{k}' for k, a in INFO['opts'].items() if re.match(r'lookpos|livelook|hintguard|setfocus|livefocus|snapload|snapcase', k)})
+    code_ranges = [(F.body(sl)[0], F.body(sl)[0] + n) for sl, n in INFO['code_len'].items()]
+    data_sites = {STATE + 8 + 4 * t for t in F.LISTS} | {STATE + 0x34 + t for t in F.LISTS} | {a + k for a, _ in F.INPLACE_FOCUS for k in (4, 8)} | \
+                 {a + k for a, *_ in F.QUICK for k in (0, 4)}
+    # return addresses of `bra` stubs: the stock instruction stream reaches each one right after the replaced code
+    for snap, inf, cont, *_ in F.FOCUS_CASES: PINS[cont] = 'after the FOCUS position switch'
+    PINS[F.PINS['FOCUS_SET'][0] + 8] = 'FOCUS setter after its first two words'
+    PINS[0x1819eae8] = 'live FOCUS, list without MF: position + 1'; PINS[0x1819eafc] = 'live FOCUS: common switch'
     LK = None
     if looks:
         import gx100_cfw_looks as LK
         for k, v in LK.PINS.items():
             a, ev = (v if isinstance(v, tuple) else (v, ''))
             PINS[a] = PINS.get(a, '') + f' | gx100_cfw_looks.{k}: {ev}'
-        r = LK.build()
+        r = LK.build(names=LK.TRIAL)
         if len(r) > 2 and isinstance(r[2], dict):
             for name, a in r[2].items():
                 if isinstance(a, int) and slot_body(a): entries.setdefault(a, f'looks:{name}')
         cr = getattr(LK, 'CODE_RANGES', None)
-        code_ranges += list(cr) if cr else [(LK.CODE, LK.SLOTS[0] + 0x400)]
+        code_ranges += list(cr) if cr else [(LK.CODE, LK.SLOTS[0] + 0x400), (LK.CODE2, LK.SLOTS[3] + 0x400)]
         data_sites |= set(getattr(LK, 'DATA_SITES', ()))
-    new_list = INFO['new_list']
+    OBJ = [(old, 12 * n, INFO['lists'][t], f'list {t}') for t, (old, n) in F.LISTS.items()] + \
+          [(F.IMG_TAB, 1, INFO['tab_img'], 'IMG SET table'), (F.F5_TAB, 1, INFO['tab_f5'], 'FOCUS table'), (F.F4_TAB, 1, INFO['tab_f4'], 'FOCUS table (no MF)')]
+    RP = {a for o, n, *_ in OBJ for sa, oa, *_ in F.pair_sites(o, o + n) for a in (sa, oa)}
     print(f'stock {STOCK}  cfw {CFW}  (looks {"included" if looks else "not in this build"})')
 
     # ---------------- 0 ----------------
@@ -211,10 +225,7 @@ def main():
         si, ci = objdump(bytes.fromhex(old), addr), objdump(bytes.fromhex(new), addr)
         if any('*unknown*' in t for _, t in si + ci): bad2.append(f'{addr:#x} undecodable')
         txt = ' | '.join(f'{x} -> {y}' for (_, x), (_, y) in zip(si, ci))
-        m = re.match(r'seth (r\d+),#0x1810$', si[0][1]) if len(si) == 1 else None
-        if m: repoint.append((addr, int(m[1][1:]), new)); continue          # summarised below
-        m2 = re.match(r'or3 (r\d+),\1,#(0x[0-9a-f]+)$', si[0][1]) if len(si) == 1 else None
-        if m2 and 0x9cc4 <= int(m2[2], 16) < 0x9e08: repoint.append((addr, int(m2[1][1:]), new)); continue
+        if addr in RP: repoint.append((addr, 0, new)); continue          # summarised below
         print(f'  {addr:#x} code  {txt}')
         cfw_code.append((addr, bytes.fromhex(new), addr))
     print(f'  re-pointed seth/or3 words: {len(repoint)} (checked in section 3)')
@@ -228,26 +239,60 @@ def main():
     # ---------------- 3 ----------------
     print('\n== 3. addresses used by CFW code and data')
     flags = []
-    # 3a: the re-pointed pairs
-    pairs = collections.defaultdict(dict)
-    for addr, rn, new in repoint:
-        w = int(new, 16)
-        if (w & 0xFFFF0000) == (0xD0C00000 | rn << 24): pairs[rn].setdefault('seth', []).append((addr, w & 0xffff))
-        else: pairs[rn].setdefault('or3', []).append((addr, w & 0xffff))
-    sites = F.setup_sites(*F.flat())
-    newsite = {}
-    for addr, old, new in P: newsite[addr] = int(new, 16)
-    bad3a = []
-    for sa, oa, rn, lo in sites:
-        old_t = 0x18100000 | lo
-        if (old_t - OLD_LIST) % 12 != 9 or not 0 <= (old_t - OLD_LIST) // 12 < 27: bad3a.append(f'{oa:#x} old {old_t:#x} not item+9')
-        want = new_list + (old_t - OLD_LIST)
-        if sa not in newsite or oa not in newsite: bad3a.append(f'{oa:#x} not patched'); continue
-        got_t = ((newsite[sa] & 0xffff) << 16) | (newsite[oa] & 0xffff)
-        if got_t != want: bad3a.append(f'{oa:#x}: {old_t:#x} -> {got_t:#x}, want {want:#x}')
-    print(f'  3a. re-pointed row-value sites: {len(sites)}; each new = new_list {new_list:#x} + (old - {OLD_LIST:#x}), '
-          f'old = item+9: {"OK" if not bad3a and len(sites) == 85 else "FAIL " + str(bad3a[:4])}')
-    if bad3a or len(sites) != 85: flags.append('re-pointed sites')
+    # 3a: independent reference scan
+    def cb(a, n):
+        for l, (cd, *_) in C.items():
+            if l <= a and a + n <= l + len(cd): return cd[a - l:a - l + n]
+    ptch = {a + i for a, o, _ in P for i in range(len(o) // 2)}
+    bad3a = []; nre = 0
+    for old, n, new, name in OBJ:
+        k = 0
+        for v in range(old, old + n):
+            for a, p in SC.get(v, []):
+                if p.startswith('b') or dataish(a): continue                      # data decoded as a branch
+                lo = (a & ~3) - 64
+                got = [w for w, u in constants(objdump(cb(lo, (a & ~3) + 4 - lo), lo)).items() if any(x == a for x, _ in u)]
+                k += 1
+                if got != [new + v - old]: bad3a.append(f'{name}: {a:#x} {p} -> {[hex(x) for x in got]}, want {new + v - old:#x}')
+            for at in words.get(v, []):
+                k += 1
+                if at not in ptch or struct.unpack('>I', cb(at, 4))[0] != new + v - old:
+                    if table_like(at): bad3a.append(f'{name}: pointer word at {at:#x}')
+        nre += k; print(f'  3a. {name:20} {old:#x} -> {new:#x}: {k} references in stock code / tables')
+        if not k: bad3a.append(f'{name}: no reference found, scan is blind')
+    LEFT = {0x18108c08: 0x18108bf8, 0x181091cc: 0x181091bc, 0x181096c0: 0x181096b0, 0x18109278: 0x18109268}
+    for o, name in ((F.OPT_IMG, 'IMG SET options'), (F.OPT_F5, 'FOCUS options'), (F.OPT_F4, 'FOCUS options (no MF)')):
+        inlist = lambda at: any(l <= at < l + 12 * n for l, n in F.LISTS.values())
+        left = [at for at in words[o] if at not in ptch and not inlist(at)]
+        if SC.get(o) or [a for a in left if a not in LEFT]: bad3a.append(f'{name}: unpatched use {[hex(a) for a in left]} {SC.get(o)}')
+        print(f'  3a. {name:20} {o:#x}: {len(words[o])} pointer words, {len(left)} in leftover arrays {[hex(a) for a in left]}')
+    for at, arr in LEFT.items():                 # their containers must stay unreferenced (menu set of another model)
+        holders = [h for h in words[arr]]
+        # container = {list, bytes.., own sub-tables} from h to h+0x18; h-64..h are its handler words. A pointer to any of
+        # it from outside itself, or a code reference other than to its count / cursor bytes (h+5, h+7: reset only), fails.
+        used_by = [hex(c) for h in holders for c in range(h - 64, h + 0x18)
+                   if [x for x in words.get(c, []) if not h - 64 <= x < h + 0x18]
+                   or [p for a, p in SC.get(c, []) if not p.startswith('b') and c not in (h + 5, h + 7)]]
+        if len(holders) != 1 or used_by: bad3a.append(f'leftover array {arr:#x}: holders {[hex(h) for h in holders]} used by {used_by}')
+    print(f'  3a. {nre} references, {len(repoint)} re-pointed words, wrong: {bad3a[:6] or "none"}')
+    if bad3a or len(repoint) != len(RP): flags.append('re-pointed sites')
+    # 3d: curtab
+    def cw(a): return struct.unpack('>I', cb(a, 4))[0]
+    def text_of(lbl):
+        e, t = cw(lbl), []; inv = {v: k for k, v in F.GLYPH.items()}
+        while cb(e, 1) != b'\0': t.append(inv[struct.unpack('>H', cb(e, 2))[0]]); e += 2
+        return ''.join(t)
+    bad3d = []
+    for k, (t, (old, n)) in enumerate(F.LISTS.items()):
+        L = cw(STATE + 8 + 4 * t); c = cw(INFO['curtab'] + 4 * k); cnt = cb(STATE + 0x34 + t, 1)[0]
+        x = 1 if t in F.RESTORE_TABS else 0
+        r0 = F.LISTS[0][0] + 12 * (F.RESTORE_ROW - 1)          # stock RESTORE DEFAULTS entry (titles are not all ASCII)
+        names = [text_of(cw(L + 12 * (n + i))) for i in range(x, cnt - n)]
+        if x and cb(L + 12 * n, 12) != img[r0 - base:r0 - base + 12]: names.append('restore entry differs')
+        if L != INFO['lists'][t] or c != L + 12 * (n + x) + 9 or names != ['MIN. SHUTTER']: bad3d.append((t, hex(L), hex(c), names))
+    if cw(INFO['curtab'] + 4 * len(F.LISTS)): bad3d.append('table not terminated')
+    print(f'  3d. row table: {len(F.LISTS)} lists, wrong: {bad3d or "none"}')
+    if bad3d: flags.append('curtab')
     # 3b: constants in CFW code
     used = collections.defaultdict(list)
     for at, code, first in cfw_code:
@@ -255,7 +300,7 @@ def main():
             u = [x for x in u if x[0] >= first]
             if u: used[v] += u
     # 3c: pointer words in CFW data (slot objects outside code ranges)
-    stock_list = img[OLD_LIST - base: OLD_LIST - base + 12 * 27]
+    inh = {struct.unpack_from('>I', img, a - base + 4 * i)[0] for a, n in [(l, 3 * k) for l, k in F.LISTS.values()] + [(F.OPT_IMG, 7), (F.OPT_F5, 5), (F.OPT_F4, 4)] for i in range(n)}
     def in_code(a): return any(lo <= a < hi for lo, hi in code_ranges)
     def seg_bytes(a, n):
         for b0, d in SEG.items():
@@ -281,8 +326,8 @@ def main():
         for o in range((-a) % 4, len(d) - 3, 4):
             if in_code(a + o) or in_text(a + o): continue
             w = struct.unpack_from('>I', d, o)[0]
-            if not (RAM[0] <= w < RAM[1]): continue
-            if new_list <= a + o < new_list + 12 * 27 and stock_list[a + o - new_list: a + o - new_list + 4] == struct.pack('>I', w):
+            if not (RAM[0] <= w < RAM[1] or G200[0] <= w < G200[1]): continue
+            if w in inh:
                 inherited += 1; continue
             used[w].append((a + o, '.word'))
     objr = sorted((a, a + len(d)) for a, d in SEG.items())
@@ -305,18 +350,15 @@ def main():
         if v == 0x181f5afc:   # tone writer: instruction right after the stock cache store, `beqz r0,0x181f5b1c`
             ok = (_w(0x181f5af4) == 0x81e1bc64 and _w(0x181f5af8) == 0x18802901 and _w(0x181f5afc) >> 16 == 0xb080)
             return 'stock `beqz r0` after the cache store (or3 #0xbc64 at 0x181f5af4, stb r9,@r1 at 0x181f5af8)' if ok else None
+        # stock instruction right after a word the CFW replaced by a branch to a stub: reached by falling through
+        if any(a <= v - 4 < a + len(o) // 2 for a, o, _ in P) and not re.search(r'\b(bra|jmp)\b', dict(stock_ins).get(v - 4, 'bra')):
+            return f'stock falls through from the replaced word {v - 4:#x} ({dict(stock_ins)[v - 4]})'
         return None
     rows, cnt = [], collections.Counter()
     for v in sorted(used):
-        if not (RAM[0] <= v < RAM[1] or 0xF0000000 <= v or v < 0x01000000):
-            if any(p.startswith(('seth', 'or3', 'li32', '.word')) for _, p in used[v]) and v & 0xFFFF:    # a pointer, not a mask
-                flags.append(hex(v)); cnt['FLAG'] += 1; print(f'  {v:#010x} FLAG     address outside RAM and I/O')
-            continue
+        if not (RAM[0] <= v < RAM[1] or G200[0] <= v < G200[1] or 0xF0000000 <= v or v < 0x01000000): continue
         if v < 0x01000000 and not any(p.startswith(('b', 'ld24')) for _, p in used[v]): continue    # small immediates
-        if new_list <= v < new_list + 12 * F.NROWS:
-            off = v - new_list
-            kind = 'SITE' if off % 12 == 9 else 'FLAG'; ev = f'cur byte of new row {off // 12 + 1}' if kind == 'SITE' else f'list +{off} is not an item+9 byte'
-        elif slot_any(v):
+        if slot_any(v):
             kind = 'INTERNAL' if internal(v) else 'FLAG'; ev = '' if kind == 'INTERNAL' else 'slot address outside any allocated object (stub bytes or gap)'
             if kind == 'INTERNAL' and v in hook_targets and v not in entries:
                 kind, ev = 'FLAG', f'hook branch target is not a generator entry point {sorted(hex(e) for e in entries)}'
@@ -338,11 +380,12 @@ def main():
             rows.append(f'  {v:#010x} {kind:8} {ev:70} cfw {len(used[v]):2}x e.g. {a:#x} {p:<24} | stock: {sev[:70]}')
     print('\n'.join(rows))
     for t, (x, ins) in sorted(hook_targets.items()):
-        print(f'  hook {x:#x} {ins:<22} -> {entries.get(t, "NOT AN ENTRY") }')
-        if t not in entries: flags.append(f'hook target {t:#x}')
-    print(f'  inherited stock pointer words in the moved list: {inherited}; glyph strings (text, skipped): {len(text)}; summary: {dict(cnt)}')
+        local = not slot_any(t) and t in PINS and any(p.startswith('b') for _, p in SC.get(t, []))      # existing stock branch target
+        print(f'  hook {x:#x} {ins:<22} -> {entries.get(t, "stock branch target: " + PINS[t] if local else "NOT AN ENTRY") }')
+        if t not in entries and not local: flags.append(f'hook target {t:#x}')
+    print(f'  inherited stock pointer words in lists / option arrays: {inherited}; glyph strings (text, skipped): {len(text)}; summary: {dict(cnt)}')
     # stale pins: used as a constant, is a patch site, contains a patch (function / data block), or is a re-point source
-    patch_addrs = [a for a, _, _ in P] + [0x18100000 | lo for *_, lo in sites]
+    patch_addrs = [a for a, _, _ in P]
     fn_starts = sorted(set(pickle.load(open('dis/gx100.fn.pkl', 'rb'))[0]))
     def fn_of(a):
         k = bisect.bisect_right(fn_starts, a) - 1
@@ -362,7 +405,7 @@ def main():
     if flags: fails.append('3'); print(f'  FLAGGED: {flags[:12]}')
 
     # ---------------- 4 ----------------
-    own = sorted({F.SET_MINSHUT, F.SET_LOOK, getattr(F, 'SET_STRENGTH', F.SET_LOOK)} | ({getattr(LK, 'SET_LOOK', F.SET_LOOK)} if LK else set()))
+    own = sorted({F.SET_MINSHUT, F.SET_DIST})
     print(f'\n== 4. settings bytes owned by the CFW: {[hex(o) for o in own]}')
     r = subprocess.run([sys.executable, '-I', os.path.join(TOOLS, 'ptruse.py'), '0x1806cf94'], capture_output=True, text=True,
                        env=dict(os.environ, CAM='gx100'))
@@ -382,6 +425,26 @@ def main():
     print(f'  settings block size *0x1806cf98 = {size:#x}; owned bytes inside it and clear of the checksum word +0xffc: '
           f'{"yes" if own[-1] < size - 4 else "NO"}')
     if mx >= own[0] or reach >= own[0] or own[-1] >= size - 4: fails.append('4')
+
+    # ---------------- 5 ----------------
+    print('\n== 5. contamination')
+    g2 = [hex(v) for v in used if G200[0] <= v < G200[1]]
+    for addr, old, new in P:
+        if addr not in data_sites: continue
+        for o in range(0, len(new) - 7, 8):
+            w = int(new[o:o + 8], 16)
+            if G200[0] <= w < G200[1]: g2.append(f'{w:#x} in patch {addr:#x}')
+    for a, d in SEG.items():
+        for o in range((-a) % 4, len(d) - 3, 4):
+            if in_code(a + o) or in_text(a + o): continue
+            w = struct.unpack_from('>I', d, o)[0]
+            if G200[0] <= w < G200[1]: g2.append(f'{w:#x} word at {a + o:#x}')
+    other = '../gx200/NOTES.md'                  # the sister camera's notes, where present: none of its addresses may show up
+    named = {int(m[1], 16) for m in re.finditer(r'0x([0-9a-fA-F]{8})', open(other).read())} if os.path.exists(other) else set()
+    hits = [hex(v) for v in used if v in named]
+    print(f'  GX200-range constants in CFW: {sorted(set(g2)) or "none"}')
+    print(f'  addresses named in gx200/NOTES.md used by the CFW: {hits or "none"}')
+    if g2 or hits: fails.append('5')
 
     print(f'\nRESULT: {"PASS" if not fails else "FAIL " + str(fails)}')
     return 0 if not fails else 1

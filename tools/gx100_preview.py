@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""Contact sheet: one stock JPEG through the camera's 8 film looks. Needs ffmpeg.
+"""Contact sheet: one stock JPEG through the camera's 10 film looks. Needs ffmpeg.
 
   python3 tools/gx100_preview.py photo.jpg gx100/mockups/looks_contact_sheet.png
 
 A SIMULATION, not camera output: it applies each look's tone map and then its colour matrix to the finished JPEG.
-Give it a photo taken with FILM LOOK off."""
+Give it a photo taken with no film look set."""
 import os, struct, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gx100_looks as LK, gx100_cfw_looks as F
 
 W, H = 640, 426
 BAR, PAD, BG = 36, 4, bytes((24, 24, 24))
+COLS = 4
 FONT = {  # 5x7, one row per 5-bit number
  'A':(14,17,17,31,17,17,17),'C':(14,17,16,16,16,17,14),'D':(30,17,17,17,17,17,30),'E':(31,16,16,30,16,16,31),
  'F':(31,16,16,30,16,16,16),'G':(14,17,16,23,17,17,15),'H':(17,17,17,31,17,17,17),'I':(14,4,4,4,4,4,14),
- 'K':(17,18,20,24,20,18,17),'L':(16,16,16,16,16,16,31),'O':(14,17,17,17,17,17,14),'P':(30,17,17,30,16,16,16),
+ 'K':(17,18,20,24,20,18,17), 'N':(17,25,21,19,17,17,17),'L':(16,16,16,16,16,16,31),'O':(14,17,17,17,17,17,14),'P':(30,17,17,30,16,16,16),
  'R':(30,17,17,30,20,18,17),'S':(15,16,16,14,1,1,30),'T':(31,4,4,4,4,4,4),'U':(17,17,17,17,17,17,14),
  'V':(17,17,17,17,17,10,4),'X':(17,17,10,4,10,17,17),'0':(14,17,19,21,25,17,14),'1':(4,12,4,4,4,4,14),
  '2':(14,17,1,2,4,8,31),'4':(2,6,10,18,31,2,2),'5':(31,16,30,1,1,17,14),'-':(0,0,0,31,0,0,0),
@@ -58,10 +59,13 @@ def main(src, dst):
     rgb = subprocess.run(['ffmpeg', '-v', 'error', '-i', src, '-vf', f'scale={W}:{H}', '-f', 'rawvideo',
                           '-pix_fmt', 'rgb24', '-'], capture_output=True, check=True).stdout
     by = {n: (m, c) for n, m, c in LK.build()}
-    tiles = [('STOCK (OFF)', rgb)] + [(F.LABELS[n], apply(rgb, *by[n])) for n in F.TRIAL]
+    tiles = [('STOCK', rgb)] + [(F.LABELS[n], apply(rgb, *by[n])) for n in F.TRIAL]
     done = [tile(label, px) for label, px in tiles]
-    sheet = b''.join(bytes(b''.join(t[y] for t in done[i:i + 3])) for i in (0, 3, 6) for y in range(len(done[0])))
-    size = f'{3 * (W + 2 * PAD)}x{3 * len(done[0])}'
+    nrow = (len(done) + COLS - 1) // COLS
+    blank = [BG * (W + 2 * PAD)] * len(done[0])
+    done += [blank] * (nrow * COLS - len(done))
+    sheet = b''.join(bytes(b''.join(t[y] for t in done[i:i + COLS])) for i in range(0, len(done), COLS) for y in range(len(blank)))
+    size = f'{COLS * (W + 2 * PAD)}x{nrow * len(blank)}'
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', size, '-i', '-',
                     '-frames:v', '1', dst], input=sheet, check=True)
     print('wrote', dst)

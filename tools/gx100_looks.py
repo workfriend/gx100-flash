@@ -23,7 +23,7 @@ def un12(h): return -(h & 0x7ff) if h & 0x800 else h & 0x7ff
 def smooth(u): return u * u * (3 - 2 * u)
 def unsmooth(u): return 0.5 - math.sin(math.asin(max(-1, min(1, 1 - 2 * u))) / 3)
 
-# name (<= 11 chars: option popup width, measured with the firmware painter; Ricoh names abbreviated), tone kwargs, matrix kwargs
+
 LOOKS = [
     # --- Ricoh's own effect names
     ('Pos. Film',     dict(contrast=0.30), dict(sat=1.30, warm=0.02)),
@@ -45,6 +45,14 @@ LOOKS = [
     ('Acros 100',     dict(contrast=0.22), dict(mono=(0.36, 0.54, 0.10))),
 ]
 
+# Ricoh-style looks, stronger than the three above and clearly apart from the emulsions (described character, not
+# Ricoh's own curves).
+STYLE_LOOKS = [
+    ('Hi-Contrast',   dict(clip=(0.13, 0.84), contrast=0.75), dict(mono=(0.45, 0.45, 0.10))),
+    ('Positive',      dict(clip=(0.03, 0.98), contrast=0.60), dict(sat=1.10, warm=0.06, tone_cb=-0.022, tone_cr=0.004)),
+    ('Negative',      dict(contrast=-0.30, black=16, white=242), dict(sat=0.75, tint=0.03, tone_cb=-0.008, tone_cr=-0.012)),
+]
+
 STOCK_COLOUR = bytes.fromhex('00000000 00000132 000008ad 00000200 00000259 00000952 000009ad 00000074 00000200'
                              ' 00000852 00000000 00000080 00000080'.replace(' ', ''))
 
@@ -59,11 +67,12 @@ def pack(Y, Cb, Cr, w0, offs):
     for i in range(3): cols += [sm12(Y[i]), sm12(Cb[i]), sm12(Cr[i])]
     return struct.pack('>13I', w0, *cols, *offs)
 
-def tonemap(contrast=0.0, gamma=1.0, black=0, white=255, shoulder=0.0):
-    """256-byte map applied to the stock LUT's output (S-curve, gamma, fade, shoulder)."""
+def tonemap(contrast=0.0, gamma=1.0, black=0, white=255, shoulder=0.0, clip=None):
+    """256-byte map applied to the stock LUT's output (S-curve, gamma, fade, shoulder, clip)."""
     out = []
     for v in range(256):
         u = (v / 255.0) ** gamma
+        if clip: u = max(0.0, min(1.0, (u - clip[0]) / (clip[1] - clip[0])))     # crush below / blow out above
         if contrast > 0: u = (1 - contrast) * u + contrast * smooth(u)
         elif contrast < 0: u = (1 + contrast) * u - contrast * unsmooth(u)
         if shoulder: u = u - shoulder * max(0.0, u - 0.7) ** 2 / 0.09 * 0.3 * 0.3
@@ -86,8 +95,8 @@ def colour(sat=1.0, warm=0.0, tint=0.0, mono=None, tone_cb=0.0, tone_cr=0.0):
 def apply_map(lut, m): return bytes(m[b] for b in lut)
 
 def build():
-    """[(name, map256, colour52)]"""
-    return [(n, tonemap(**t), colour(**c)) for n, t, c in LOOKS]
+    """[(name, map256, colour52)]: the 16 LOOKS, then the three STYLE_LOOKS."""
+    return [(n, tonemap(**t), colour(**c)) for n, t, c in LOOKS + STYLE_LOOKS]
 
 if __name__ == '__main__':
     assert tonemap() == bytes(range(256)), 'neutral map must be identity'

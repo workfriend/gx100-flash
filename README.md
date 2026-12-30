@@ -1,20 +1,30 @@
 # gx100-flash
 
-Custom firmware for the **Ricoh Caplio GX100** (firmware 1.51). It adds three rows to SETUP:
+Custom firmware for the **Ricoh Caplio GX100** (firmware 1.51). Version 2.0 adds:
 
-- **MIN. SHUTTER:** slowest shutter before Auto ISO rises (Auto, 1/30, 1/60, 1/125, 1/250)
-- **FILM LOOK:** Off, Velvia 50, Provia 100F, Ektar 100, Portra 400, Gold 200, Tri-X 400, HP5 Plus, Acros 100
-- **LOOK STRENGTH:** Full, High, Medium, Low
+- **Ten film looks in IMG SET:** Velvia 50, Provia 100F, Ektar 100, Portra 400, Gold 200, Tri-X 400, HP5 Plus,
+  Hi-Contrast, Positive, Negative. Pick them from the shooting menu, the ADJ lever or the Fn button, like Ricoh's own.
+- **Five snap distances in FOCUS:** 1 m, 1.5 m, 2 m, 2.5 m, 5 m, plus infinity, MULTI, SPOT and MF.
+- **MIN. SHUTTER:** slowest shutter before Auto ISO rises (Auto, 1/30, 1/60, 1/125, 1/250), at the bottom of the
+  shooting menu.
 
-It has run on one real GX100: it boots and shoots, the looks apply to JPEGs, and Min. Shutter holds its limit.
+SETUP is Ricoh's own again. New labels are in English in every menu language.
+
+**What has run on a camera:** the version just before this one ran on one real GX100, with the looks and the snap
+distances working. It had one fault: pressing Right on the last menu row ran RESTORE DEFAULTS. This build fixes that
+and **has been tested in the emulator only, not yet on a camera.**
 **Flashing is at your own risk.** Read [Back to stock](#back-to-stock) before you start.
 
-![](gx100/mockups/menu_walkthrough.gif)
+![](gx100/mockups/menu_languages.png)
+
+*The bottom of one shooting menu in the nine camera languages, painted by the camera's own code in an emulator.* In
+that mode Ricoh's menu had no RESTORE DEFAULTS line. It has one now, so that MIN. SHUTTER sits below the row the
+camera treats as restore.
 
 ## The looks
 
-A simulation on one photo, not camera output. The looks approximate each film's published character; they are not
-measured film profiles.
+A simulation on a test chart, not camera output. The looks approximate each film's published character; they are not
+measured film profiles. They are off in scene modes, as IMG SET is on stock firmware.
 
 ![](gx100/mockups/looks_contact_sheet.png)
 
@@ -48,7 +58,7 @@ checks both the input and the result against these SHA-256 values and writes no 
 |---|---|
 | stock `SLAUNCH3` | `bffa6f0ef5cefe94d49d1d6102bf216d2fa06150ca2ecade561ed2220e75bdb5` |
 | stock `SLAUNCH7` | `b5d505f69c6900a64024418027777147840fd7b868b859a61561959573cf24cb` |
-| custom `SLAUNCH3` | `1d0a36dd948474bde6dd0e36c70391f5af3343c6165fc0cb11a6582ce274e5cd` |
+| custom `SLAUNCH3` | `2e56305d34adc01945fd72b5d4da0f33a21efa04bd32b32b100f2e5a51275e4c` |
 
 ## 3. Flash it
 
@@ -58,7 +68,9 @@ checks both the input and the result against these SHA-256 values and writes no 
 4. Camera off, mode dial to **Movie**. Hold **Mode** (▲ on the four-way pad) and press **Playback** for a few seconds,
    then follow the screen.
 5. Don't touch the camera or cut the power until it restarts.
-6. Turn the dial to a still mode. Live view should appear and the buttons should work. If so, the new rows are in SETUP.
+6. Turn the dial to a still mode. Live view should appear and the buttons should work.
+7. Open the shooting menu and go to the last page. Pressing Right on MIN. SHUTTER must open its list, not ask to
+   restore defaults. If it asks, answer No.
 
 "CHECK HEADER / CHECK SUM / CHECK SIZE ERROR" or "any invalid update file was included" means nothing was written.
 "any update file was not found" means the file is misnamed, not at the top level, or the card wasn't formatted in
@@ -91,18 +103,23 @@ The custom firmware shows the same number.
 The adjust data is this camera's own calibration. Flashing the custom firmware doesn't touch it, but a copy costs
 little: see [gx100/RECOVERY.md](gx100/RECOVERY.md).
 
-## Not yet checked on a camera
+## Good to know
 
-IMG SET black-and-white with a look set (the look should be ignored), settings surviving power-off, and RAW+JPEG.
+- Coming from 1.0: flash 2.0 over it the same way. MIN. SHUTTER is kept; set your film look again in IMG SET.
+  LOOK STRENGTH is gone, so looks are always at full strength.
+- Snap distance and MIN. SHUTTER are global, not stored per My Setting. RESTORE DEFAULTS resets them.
+- The distances differ by very small lens steps. In test shots 1 m and 1.5 m to 5 m differed as expected; infinity
+  is not settled.
+- Not yet checked on a camera: this exact build, settings surviving power-off, and RAW+JPEG.
 
 ## For developers
 
-- `tools/gx100_cfw.py` (menu rows, Min. Shutter), `tools/gx100_cfw_looks.py` (look hooks), `tools/gx100_looks.py` (look
+- `tools/gx100_cfw.py` (menus, snap distances, Min. Shutter), `tools/gx100_cfw_looks.py` (look hooks), `tools/gx100_looks.py` (look
   numbers), `tools/gx100_build_cfw.py` (builder).
 - `tools/cfw_tests/`: emulator tests. They need GNU binutils and the GDB simulator for `m32r-elf` in `tools/bin/`
   (`tools/build_sim.sh`), then `tools/setup.sh` with `gx100-151.zip` in `firmware/`. Patching needs none of this.
 - [gx100/NOTES.md](gx100/NOTES.md): findings, with addresses.
-- `python3 tools/gx100_preview.py photo.jpg sheet.png` makes the contact sheet (needs ffmpeg).
+- `python3 tools/gx100_preview.py picture.png sheet.png` makes the contact sheet (needs ffmpeg).
 
 ## Credit
 
