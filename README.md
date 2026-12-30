@@ -15,6 +15,11 @@ distances working. It had one fault: pressing Right on the last menu row ran RES
 and **has been tested in the emulator only, not yet on a camera.**
 **Flashing is at your own risk.** Read [Back to stock](#back-to-stock) before you start.
 
+![](gx100/mockups/menu_walkthrough.gif)
+
+*English and Japanese menus, same key presses: pick a film look, a snap distance, then a minimum shutter speed. Painted by
+the camera's own code in an emulator.*
+
 ![](gx100/mockups/menu_languages.png)
 
 *The bottom of one shooting menu in the nine camera languages, painted by the camera's own code in an emulator.* In
