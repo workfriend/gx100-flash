@@ -1,6 +1,7 @@
 # gx100-flash
 
-Custom firmware for the **Ricoh Caplio GX100** (firmware 1.51).
+Custom firmware for the **Ricoh Caplio GX100** (firmware 1.51). The same features are
+also ported to the GX200, in the related project [gx200-flash](https://github.com/workfriend/gx200-flash).
 
 Version 2.0 adds three features. SETUP is the same as Ricoh's.
 
