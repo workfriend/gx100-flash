@@ -117,7 +117,7 @@ prepared and would need its own review.
 ## 2. Flash the CFW
 
 The CFW: `gx100/cfw/build/SLAUNCH3` (build it with `python3 patch.py gx100-151.zip`; sha256 in
-`cfw/build/SHA256SUMS`, firmware checksum 0x4d263ba3). **This is release 2.0: emulator-tested, not yet on a camera.**
+`cfw/build/SHA256SUMS`, firmware checksum 0x4d271651). **This is release 2.0.2: emulator-tested and run on a camera.**
 Earlier builds that did reach the camera, and what they did, are in NOTES.md. It adds film looks in IMG SET, five snap
 distances in FOCUS and MIN. SHUTTER at the bottom of the shooting menus.
 
@@ -133,7 +133,7 @@ deliberately left off.
    from §1, which the scanner would otherwise find and run as well.
 2. Copy **only** `gx100/cfw/build/SLAUNCH3` to the card root. Verify the copy on the card:
    `shasum -a 256 /Volumes/<card>/SLAUNCH3` ==
-   2e56305d34adc01945fd72b5d4da0f33a21efa04bd32b32b100f2e5a51275e4c.
+   c0d5172f518577f5e08a20eb22601cdcbcefd9758a2933b63f84a09d8e9712b2.
    Eject properly.
 3. Camera off, mode dial to **Movie**, hold **Mode** (▲ on the four-way pad) + press **Playback** for a few
    seconds, then follow the LCD. **[Ricoh]**
@@ -208,5 +208,5 @@ but Ricoh's file leaves both fields 0, so that compare is skipped: flashing 1.51
 | `../tools/gx100_adjbackup.py` | builder, asserts no V/W / commit / load / UEEF1, header = stock |
 | `../tools/gx100_check_adjdump.py` | dump validator, `--selftest` |
 | `../tools/gx100_recovery_emu.py` | emulator proofs (§0, §1a) |
-| `cfw/build/SLAUNCH3` | sha256 2e56305d…5e4c (`cfw/build/SHA256SUMS`); fw checksum 0x4d263ba3. 1a5dbe7c… = first build, HANGS in shooting mode, never flash |
+| `cfw/build/SLAUNCH3` | sha256 c0d5172f…12b2 (`cfw/build/SHA256SUMS`); fw checksum 0x4d271651. 1a5dbe7c… = first build, HANGS in shooting mode, never flash |
 | `../tools/gx100_cfw_accept.py` | §2 proofs: the CFW is accepted with no SLAUNCH7 (`results/sectionfix_accept_2026-12-30.txt`) |

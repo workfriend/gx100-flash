@@ -6,7 +6,7 @@
 import pathlib, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-MODULES = ('ricoh_file', 'm32asm', 'gx100_looks', 'gx100_cfw_looks', 'gx100_cfw', 'gx100_build_cfw')
+MODULES = ('ricoh_file', 'm32asm', 'gx100_looks', 'gx100_cfw_looks', 'cfw_shutter_cap', 'gx100_cfw', 'gx100_build_cfw')
 HOOK = "sys.path.insert(0, str(HERE / 'tools'))\n"
 
 LOADER = '''# ---- builder modules, inlined from tools/ by tools/make_release.py ----

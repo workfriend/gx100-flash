@@ -105,7 +105,7 @@ def main():
     looks = has_looks(cfw)
     P, SEG, INFO = F.patches(with_looks=looks)
     PINS = {a: f'gx100_cfw.{k}: {ev}' for k, (a, ev) in F.PINS.items()}
-    entries = {INFO['minshut']: 'minshut stub'}
+    entries = {INFO['minshut']: 'minshut stub', INFO['cap']['capmax']: 'shutter cap stub', INFO['cap']['capstep']: 'shutter cap stub, step'}
     entries.update({a: f'rows:{k}' for k, a in INFO['rows'].items() if re.match(r'(init|commit)\d|defaults', k)})
     entries.update({a: f'opts:{k}' for k, a in INFO['opts'].items() if re.match(r'lookpos|livelook|hintguard|setfocus|livefocus|snapload|snapcase', k)})
     code_ranges = [(F.body(sl)[0], F.body(sl)[0] + n) for sl, n in INFO['code_len'].items()]

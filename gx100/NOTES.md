@@ -2,13 +2,20 @@
 
 Mostly static analysis and emulation; camera results are marked. Addresses are load addresses in `work/dis/gx100.*` (base 0x1801C000).
 
-## RESUME HERE (status 2026-12-30)
+## RESUME HERE (status 2027-01-02)
 (Dated `results/` logs named below are not in this repo.)
-**Release 2.0 (sha256 2e56305d…5e4c, firmware checksum 0x4d263ba3) passes the emulator suites and has not been on a
-camera.** The build just before it ran on a real GX100: looks, snap distances (makernote subdir tag 0x0008 upper 16
-bits = 1024, 683, 512, 410, 205, 0 for 1 m .. infinity) and menus worked, except that LOOK STRENGTH, and after its
-removal MIN. SHUTTER, sat on row 14 and ran RESTORE DEFAULTS. 2.0 fixes that. Next: flash it and press Right on both
-bottom rows of the shooting menu. Sections after "Shooting-menu CFW" describe the 1.0 design (rows in SETUP).
+**Release 2.0.2 (sha256 c0d5172f…12b2, firmware checksum 0x4d271651) passed the emulator suites and ran on a real GX100:**
+1/250 shots at f/2.5 wide (ISO 1234 / 476) look normally exposed, and the menu rows behave. It is 2.0 plus the 1/250 fix
+below. **Open:** the look hooks have no develop-mode mask, so colour looks may be wrong on the power-off picture / playback
+(seen on an early GX200 build; not confirmed either way here). Sections after "Shooting-menu CFW" describe the 1.0 design (rows in SETUP).
+
+## 1/250 overexposure: fixed in 2.0.2 — `tools/cfw_shutter_cap.py`
+- **Cause:** the exposure program caps Tv per aperture (table 0x182d1aba: 112 = 1/128 s at the three widest, then 160).
+  MIN. SHUTTER 1/250 (127) made the AE raise the gain for 1/250, then the last step 0x18244564 clamped Tv back to 112:
+  up to 15/16 EV too bright in emulation. AUTO, 1/30, 1/60, 1/125 were right.
+- **Fix:** both reads of the table (0x18245c1c, 0x18244c1c) give max(cap, setting). The lens allows 154 = 1/790 s there
+  (table 0x182d1ac6).
+- **Test:** `tools/cfw_tests/gx100_test_shutter_cap.py` (needs your own adjust dump).
 
 ## Shooting-menu CFW, release 2.0 (2026-12-30) — `tools/gx100_cfw.py` docstring has every hook and table
 Menus: IMG SET = 7 stock entries + 10 looks (VELVIA50 PROVIA EKTAR100 PORTRA GOLD200 TRI-X400 HP5 PLUS HI-CONTR POSITIVE

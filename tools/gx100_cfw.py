@@ -38,6 +38,7 @@ import os, sys, struct, re
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import m32asm as A
 import gx100_cfw_looks as LK
+import cfw_shutter_cap as SC
 
 PINS = {   # GX100 symbol: (address, evidence)
     'ADJ_PTR':      (0x1806cf8c, 'xmap: GX200 0x2007f388 x326 aligned uses; *=0x18011000'),
@@ -53,6 +54,7 @@ PINS = {   # GX100 symbol: (address, evidence)
 SET_IMG, SET_FOCUS = 40, 83
 SET_MINSHUT, SET_DIST = 0x800, 0x803
 TV = (79, 95, 111, 127)
+CAP_HOOK, STEP_HOOK = 0x18245c1c, 0x18244c1c       # the two reads of the per-aperture shutter cap (cfw_shutter_cap.py)
 
 SLOT_CODE, SLOT_CODE2 = 0x180ac400, 0x180acc00   # NOT 0x1807f400: section 1, never loaded (NOTES, 'The hang')
 SLOT_DATA = (0x180aac00, 0x180ab000, 0x180ac800)
@@ -524,6 +526,14 @@ def patches(with_looks=True):
     # ---- code
     c1, c2 = Alloc([body(SLOT_CODE)]), Alloc([body(SLOT_CODE2)])
     a_ms = body(SLOT_CODE)[0]; c1.put(minshut_stub(a_ms), 4)
+    a_cap = a_ms + len(c1.r[0][2])                 # 1/250 at the widest apertures: the program's 1/128 s cap follows the setting
+    cb, cl = A.asm(SC.src(SP, SET_MINSHUT, len(MINSHUT_OPTS), 'captab', 0x1845) + f'''
+        .align 4
+    captab:
+        .byte {','.join(str(t) for t in (0,) + TV)}
+        .align 4
+    ''', a_cap); assert c1.put(cb, 4) == a_cap
+    br_to(CAP_HOOK, 'bl', cl['capmax'], 'd0c01845'); br_to(STEP_HOOK, 'bl', cl['capstep'], SC.STEP_OLD)
     a_rows = a_ms + len(c1.r[0][2]); rb, rl = rows_stubs(a_rows, curtab); assert c1.put(rb, 4) == a_rows
     a_opt = body(SLOT_CODE2)[0]; ob, ol = option_stubs(a_opt, words); assert c2.put(ob, 4) == a_opt
     P.append((PINS['SPLICE'][0], 'd0c0180680e0cf94', A.asm(f'bl {a_ms:#x}\nnop', PINS['SPLICE'][0])[0].hex()))
@@ -557,7 +567,7 @@ def patches(with_looks=True):
     for a, rn in SNAP_LOADS: br_to(a, 'bl', ol[f'snapload{rn}'], 'a%xb00892' % rn)
     SEG = {}
     for al in (pool, c1, c2): SEG.update(al.seg())
-    info = dict(lists=new_list, curs=curs, curtab=curtab, minshut=a_ms, rows=rl, opts=ol, words=words,
+    info = dict(lists=new_list, curs=curs, curtab=curtab, minshut=a_ms, cap=cl, rows=rl, opts=ol, words=words,
                 tab_img=t_img, tab_f5=t_f5, tab_f4=t_f4, o_img=o_img, o_f5=o_f5, o_f4=o_f4, looks=bool(with_looks),
                 code_len={SLOT_CODE: len(c1.r[0][2]), SLOT_CODE2: len(ob)},
                 free={hex(r[0]): r[1] - r[0] - len(r[2]) for a in (pool, c1, c2) for r in a.r})

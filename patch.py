@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE / 'tools'))
 URL = 'https://www.ricoh-imaging.co.jp/english/r_dc/download/firmware/exe/gx100-151.zip'
 STOCK = {'SLAUNCH3': 'bffa6f0ef5cefe94d49d1d6102bf216d2fa06150ca2ecade561ed2220e75bdb5',
          'SLAUNCH7': 'b5d505f69c6900a64024418027777147840fd7b868b859a61561959573cf24cb'}
-CFW_SHA = '2e56305d34adc01945fd72b5d4da0f33a21efa04bd32b32b100f2e5a51275e4c'
+CFW_SHA = 'c0d5172f518577f5e08a20eb22601cdcbcefd9758a2933b63f84a09d8e9712b2'
 
 
 def sha(data):

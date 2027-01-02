@@ -17,13 +17,13 @@ HP5 Plus, Hi-Contrast, Positive and Negative. Pick one from the shooting menu, t
 ### Minimum shutter speed
 
 **MIN. SHUTTER**, at the bottom of the shooting menu, sets the slowest shutter speed used before Auto ISO goes up:
-Auto, 1/30, 1/60, 1/125 or 1/250. In one shooting mode, RESTORE DEFAULTS now appears just above it.
+Auto, 1/30, 1/60, 1/125 or 1/250. (2.0.2 fixes overexposure at 1/250.) In one shooting mode, RESTORE DEFAULTS now appears just above it.
 
 ## Status
 
-**What has run on a camera:** the version just before this one ran on one real GX100, with the looks and the snap
-distances working. It had one fault: pressing Right on the last menu row ran RESTORE DEFAULTS. This build fixes that
-and **has been tested in the emulator only, not yet on a camera.**
+**What has run on a camera:** this build (2.0.2) ran on one real GX100. MIN. SHUTTER at 1/250 gave 1/250 shots at the
+widest aperture without overexposing, and the bottom menu rows behave. Earlier builds of 2.0 showed the looks and the
+snap distances working.
 **Flashing is at your own risk.** Read [Back to stock](#back-to-stock) before you start.
 
 ![](gx100/mockups/menu_walkthrough.gif)
@@ -67,7 +67,7 @@ checks both the input and the result against these SHA-256 values and writes no 
 |---|---|
 | stock `SLAUNCH3` | `bffa6f0ef5cefe94d49d1d6102bf216d2fa06150ca2ecade561ed2220e75bdb5` |
 | stock `SLAUNCH7` | `b5d505f69c6900a64024418027777147840fd7b868b859a61561959573cf24cb` |
-| custom `SLAUNCH3` | `2e56305d34adc01945fd72b5d4da0f33a21efa04bd32b32b100f2e5a51275e4c` |
+| custom `SLAUNCH3` | `c0d5172f518577f5e08a20eb22601cdcbcefd9758a2933b63f84a09d8e9712b2` |
 
 ## 3. Make sure the camera is on 1.51
 
@@ -129,16 +129,17 @@ little: see [gx100/RECOVERY.md](gx100/RECOVERY.md).
 
 ## Good to know
 
-- Coming from 1.0: flash 2.0 over it the same way. MIN. SHUTTER is kept; set your film look again in IMG SET.
+- Coming from 2.0 or 2.0.1: flash this over it the same way; settings are unchanged.
+- Coming from 1.0: flash 2.x over it the same way. MIN. SHUTTER is kept; set your film look again in IMG SET.
   LOOK STRENGTH is gone, so looks are always at full strength.
 - Snap distance and MIN. SHUTTER are global, not stored per My Setting. RESTORE DEFAULTS resets them.
 - The distances differ by very small lens steps. In test shots 1 m and 1.5 m to 5 m differed as expected; infinity
   is not settled.
-- Not yet checked on a camera: this exact build, settings surviving power-off, and RAW+JPEG.
+- Not yet checked on a camera: settings surviving power-off, and RAW+JPEG.
 
 ## For developers
 
-- `tools/gx100_cfw.py` (menus, snap distances, Min. Shutter), `tools/gx100_cfw_looks.py` (look hooks), `tools/gx100_looks.py` (look
+- `tools/gx100_cfw.py` (menus, snap distances, Min. Shutter), `tools/gx100_cfw_looks.py` (look hooks), `tools/cfw_shutter_cap.py` (1/250 fix), `tools/gx100_looks.py` (look
   numbers), `tools/gx100_build_cfw.py` (builder).
 - `tools/cfw_tests/`: emulator tests. They need GNU binutils and the GDB simulator for `m32r-elf` in `tools/bin/`
   (`tools/build_sim.sh`), then `tools/setup.sh` with `gx100-151.zip` in `firmware/`. Patching needs none of this.
